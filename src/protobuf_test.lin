@@ -1,0 +1,1504 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.fs
+import std.gen
+import std.os
+import std.strings
+import std.testing
+
+fun BytesEq(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun HexBytes(bs: List[U8]) -> String {
+	let hex = "0123456789abcdef"
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < bs.Len() {
+		if i > 0 {
+			sb.Append(" ")
+		}
+		let v = bs[i] as I64
+		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+		sb.AppendByte(hex.ByteAt(v & 15))
+		i += 1
+	}
+	sb.Build()
+}
+
+fun FindLocalLinBinary() -> String {
+	let envBin = os.Env("LIN_BIN")
+	if envBin.Len() > 0 && fs.Exists(envBin) { return envBin }
+	if fs.Exists("./lin/.lin/bin/lin") { return "./lin/.lin/bin/lin" }
+	if fs.Exists("../lin/.lin/bin/lin") { return "../lin/.lin/bin/lin" }
+	""
+}
+
+fun FindLocalProtobufDir() -> String {
+	if fs.Exists("./lin.toml") && fs.Exists("./src/wire.lin") { return "." }
+	if fs.Exists("./protobuf/lin.toml") && fs.Exists("./protobuf/src/wire.lin") {
+		return "./protobuf"
+	}
+	""
+}
+
+fun RelPathFromDir(fromDir: String, targetDir: String) -> String {
+	let sb = StringBuilder.New()
+	var segCount = 0
+	for seg in fromDir.Split("/") {
+		if seg != "" && seg != "." {
+			if segCount > 0 {
+				sb.Append("/")
+			}
+			sb.Append("..")
+			segCount += 1
+		}
+	}
+	let up = sb.Build()
+	if targetDir == "." { return up }
+	if targetDir.StartsWith("./") {
+		return up + "/" + targetDir.Slice(2, targetDir.Len())
+	}
+	up + "/" + targetDir
+}
+
+// ============================================================================
+// 1. Wire Format Official Spec Vectors & Codec Tests
+// ============================================================================
+
+@Test
+fun TestWireSpecVectorsVarintStringSubmessagePacked(t: ^testing.Test) {
+	// Official protobuf encoding guide Test1: field 1 (varint) = 150 -> 08 96 01
+	var w1 = ProtoWriter.New()
+	w1.WriteInt32Field(1 as I32, 150 as I32)
+	let b1 = w1.Bytes()
+	t.Assert(BytesEq(b1, [0x08u8, 0x96u8, 0x01u8]), "Test1 bytes: " + HexBytes(b1))
+
+	var r1 = ProtoReader.New(b1)
+	let tag1 = match r1.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(tag1.fieldNumber as I64, 1)
+	t.Assert(tag1.wireType == .Varint)
+	let val1 = match r1.ReadInt32() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(val1 as I64, 150)
+	t.Assert(r1.IsEof())
+
+	// Standalone varint 150 -> 96 01, 0 -> 00, 1 -> 01, U64.MAX -> 10 bytes
+	var wv = ProtoWriter.New()
+	wv.WriteVarint(150u64)
+	t.Assert(BytesEq(wv.Bytes(), [0x96u8, 0x01u8]))
+	wv.Reset()
+	wv.WriteVarint(0u64)
+	t.Assert(BytesEq(wv.Bytes(), [0x00u8]))
+	wv.Reset()
+	wv.WriteVarint(0xFFFFFFFFFFFFFFFFu64)
+	t.Assert(BytesEq(wv.Bytes(), [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x01u8]))
+	var rvMax = ProtoReader.New(wv.Bytes())
+	match rvMax.ReadVarint() {
+		.Ok(v) => t.Assert(v == 0xFFFFFFFFFFFFFFFFu64)
+		.Err(e) => t.Fail(e.Message())
+	}
+
+	// Negative int32 (-1) must sign-extend to 10-byte varint per protobuf spec
+	var wNeg = ProtoWriter.New()
+	wNeg.WriteInt32(-1 as I32)
+	t.Equal(wNeg.Len(), 10)
+	t.Assert(BytesEq(wNeg.Bytes(), [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x01u8]))
+	var rNeg = ProtoReader.New(wNeg.Bytes())
+	match rNeg.ReadInt32() {
+		.Ok(v) => t.Equal(v as I64, -1)
+		.Err(e) => t.Fail(e.Message())
+	}
+
+	// Official Test2: field 2 (string) = "testing" -> 12 07 74 65 73 74 69 6e 67
+	var w2 = ProtoWriter.New()
+	w2.WriteStringField(2 as I32, "testing")
+	let b2 = w2.Bytes()
+	t.Assert(BytesEq(b2, [0x12u8, 0x07u8, 0x74u8, 0x65u8, 0x73u8, 0x74u8, 0x69u8, 0x6Eu8, 0x67u8]), "Test2 bytes: " + HexBytes(b2))
+	var r2 = ProtoReader.New(b2)
+	let tag2 = match r2.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(tag2.fieldNumber as I64, 2)
+	t.Assert(tag2.wireType == .LengthDelimited)
+	match r2.ReadString() {
+		.Ok(s) => t.Equal(s, "testing")
+		.Err(e) => t.Fail(e.Message())
+	}
+
+	// Official Test3: field 3 (embedded Test1{a=150}) -> 1a 03 08 96 01
+	var w3 = ProtoWriter.New()
+	w3.WriteMessageField(3 as I32, b1)
+	let b3 = w3.Bytes()
+	t.Assert(BytesEq(b3, [0x1Au8, 0x03u8, 0x08u8, 0x96u8, 0x01u8]), "Test3 bytes: " + HexBytes(b3))
+	var r3 = ProtoReader.New(b3)
+	let tag3 = match r3.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(tag3.fieldNumber as I64, 3)
+	t.Assert(tag3.wireType == .LengthDelimited)
+	var subR = match r3.ReadSubReader() {
+		.Ok(sr) => sr
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	let subTag = match subR.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(subTag.fieldNumber as I64, 1)
+	match subR.ReadInt32() {
+		.Ok(v) => t.Equal(v as I64, 150)
+		.Err(e) => t.Fail(e.Message())
+	}
+	t.Assert(subR.IsEof())
+	t.Assert(r3.IsEof())
+
+	// Official Test4: field 4 (packed repeated int32) = [3, 270, 86942] -> 22 06 03 8e 02 9e a7 05
+	var w4 = ProtoWriter.New()
+	w4.WritePackedInt32(4 as I32, [3 as I32, 270 as I32, 86942 as I32])
+	let b4 = w4.Bytes()
+	t.Assert(BytesEq(b4, [0x22u8, 0x06u8, 0x03u8, 0x8Eu8, 0x02u8, 0x9Eu8, 0xA7u8, 0x05u8]), "Test4 bytes: " + HexBytes(b4))
+	var r4 = ProtoReader.New(b4)
+	let tag4 = match r4.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(tag4.fieldNumber as I64, 4)
+	t.Assert(tag4.wireType == .LengthDelimited)
+	match r4.ReadPackedInt32() {
+		.Ok(vals) => {
+			t.Equal(vals.Len(), 3)
+			t.Equal(vals[0] as I64, 3)
+			t.Equal(vals[1] as I64, 270)
+			t.Equal(vals[2] as I64, 86942)
+		}
+		.Err(e) => t.Fail(e.Message())
+	}
+}
+
+@Test
+fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
+	// Official ZigZag spec table
+	t.Assert(ZigZagEncode32(0 as I32) == 0u32)
+	t.Assert(ZigZagEncode32(-1 as I32) == 1u32)
+	t.Assert(ZigZagEncode32(1 as I32) == 2u32)
+	t.Assert(ZigZagEncode32(-2 as I32) == 3u32)
+	t.Assert(ZigZagEncode32(2147483647 as I32) == 4294967294u32)
+	t.Assert(ZigZagEncode32((-2147483647 - 1) as I32) == 4294967295u32)
+
+	t.Equal(ZigZagDecode32(0u32) as I64, 0)
+	t.Equal(ZigZagDecode32(1u32) as I64, -1)
+	t.Equal(ZigZagDecode32(2u32) as I64, 1)
+	t.Equal(ZigZagDecode32(3u32) as I64, -2)
+	t.Equal(ZigZagDecode32(4294967294u32) as I64, 2147483647)
+	t.Equal(ZigZagDecode32(4294967295u32) as I64, -2147483648)
+
+	t.Assert(ZigZagEncode64(0) == 0u64)
+	t.Assert(ZigZagEncode64(-1) == 1u64)
+	t.Assert(ZigZagEncode64(1) == 2u64)
+	t.Assert(ZigZagEncode64(-2) == 3u64)
+	let i64Max = 9223372036854775807
+	let i64Min = -9223372036854775807 - 1
+	t.Assert(ZigZagEncode64(i64Max) == 0xFFFFFFFFFFFFFFFEu64)
+	t.Assert(ZigZagEncode64(i64Min) == 0xFFFFFFFFFFFFFFFFu64)
+	t.Equal(ZigZagDecode64(0xFFFFFFFFFFFFFFFEu64), i64Max)
+	t.Equal(ZigZagDecode64(0xFFFFFFFFFFFFFFFFu64), i64Min)
+
+	// IEEE 754 F32 exact LE bytes: 1.0f32 = 0x3F800000, -2.5f32 = 0xC0200000
+	t.Assert(F32ToBits(1.0 as F32) == 0x3F800000u32)
+	t.Assert(F32ToBits(-2.5 as F32) == 0xC0200000u32)
+	t.Assert(F32ToBits(F32FromBits(0x80000000u32)) == 0x80000000u32)
+	t.Assert(F32ToBits(F32FromBits(0x7F800000u32)) == 0x7F800000u32)
+	t.Assert(F32ToBits(F32FromBits(0x7FC00001u32)) == 0x7FC00001u32)
+
+	// IEEE 754 F64 exact LE bytes: 3.141592653589793 = 0x400921FB54442D18
+	t.Assert(F64ToBits(3.141592653589793) == 0x400921FB54442D18u64)
+	t.Assert(F64ToBits(F64FromBits(0x8000000000000000u64)) == 0x8000000000000000u64)
+	t.Assert(F64ToBits(F64FromBits(0xFFF0000000000000u64)) == 0xFFF0000000000000u64)
+
+	var w = ProtoWriter.New()
+	w.WriteFloat(1.0 as F32)
+	t.Assert(BytesEq(w.Bytes(), [0x00u8, 0x00u8, 0x80u8, 0x3Fu8]))
+	w.Reset()
+	w.WriteDouble(3.141592653589793)
+	t.Assert(BytesEq(w.Bytes(), [0x18u8, 0x2Du8, 0x44u8, 0x54u8, 0xFBu8, 0x21u8, 0x09u8, 0x40u8]))
+
+	// Round-trip fixed32, sfixed32, fixed64, sfixed64, float, double, packed variants
+	var wp = ProtoWriter.New()
+	wp.WriteFixed32Field(1 as I32, 0x12345678u32)
+	wp.WriteSFixed32Field(2 as I32, -123456 as I32)
+	wp.WriteFixed64Field(3 as I32, 0x0102030405060708u64)
+	wp.WriteSFixed64Field(4 as I32, -987654321012345)
+	wp.WriteFloatField(5 as I32, -2.5 as F32)
+	wp.WriteDoubleField(6 as I32, 3.141592653589793)
+	wp.WritePackedSInt32(7 as I32, [0 as I32, -1 as I32, 1 as I32, -2 as I32])
+	wp.WritePackedFloat(8 as I32, [1.0 as F32, -2.5 as F32])
+	wp.WritePackedDouble(9 as I32, [0.5, -1.25])
+	wp.WritePackedBool(10 as I32, [true, false, true])
+
+	var rp = ProtoReader.New(wp.Bytes())
+	let t1 = match rp.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Assert(t1.fieldNumber == 1 as I32 && t1.wireType == .Fixed32)
+	t.Assert(match rp.ReadFixed32() {
+		.Ok(v) => v
+		.Err(_) => 0u32
+	} == 0x12345678u32)
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(match rp.ReadSFixed32() {
+
+		.Ok(v) => v
+		.Err(_) => 0 as I32
+	} as I64, -123456)
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Assert(match rp.ReadFixed64() {
+
+		.Ok(v) => v
+		.Err(_) => 0u64
+	} == 0x0102030405060708u64)
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(match rp.ReadSFixed64() {
+
+		.Ok(v) => v
+		.Err(_) => 0
+	}, -987654321012345)
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Assert(F32ToBits(match rp.ReadFloat() {
+
+		.Ok(v) => v
+		.Err(_) => 0.0 as F32
+	}) == F32ToBits(-2.5 as F32))
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Assert(F64ToBits(match rp.ReadDouble() {
+
+		.Ok(v) => v
+		.Err(_) => 0.0
+	}) == F64ToBits(3.141592653589793))
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let ps32 = match rp.ReadPackedSInt32() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(ps32.Len(), 4)
+	t.Equal(ps32[1] as I64, -1)
+	t.Equal(ps32[3] as I64, -2)
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pf = match rp.ReadPackedFloat() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pf.Len(), 2)
+	t.Assert(F32ToBits(pf[0]) == 0x3F800000u32)
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pd = match rp.ReadPackedDouble() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pd.Len(), 2)
+	t.Assert(F64ToBits(pd[1]) == F64ToBits(-1.25))
+
+	_ = match rp.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pb = match rp.ReadPackedBool() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pb.Len(), 3)
+	t.Assert(pb[0] && !pb[1] && pb[2])
+	t.Assert(rp.IsEof())
+}
+
+@Test
+fun TestWireSkipFieldUnknownPreservationAndMalformedErrors(t: ^testing.Test) {
+	// Build stream with unknown varint, fixed64, length-delimited, fixed32, nested group, then known field 99
+	var w = ProtoWriter.New()
+	w.WriteInt64Field(10 as I32, 999999)
+	w.WriteFixed64Field(11 as I32, 0xDEADBEEFCAFEBABEu64)
+	w.WriteStringField(12 as I32, "unknown payload")
+	w.WriteFixed32Field(13 as I32, 0x11223344u32)
+	w.WriteTag(14 as I32, .StartGroup)
+	w.WriteInt32Field(15 as I32, 42 as I32)
+	w.WriteTag(14 as I32, .EndGroup)
+	w.WriteStringField(99 as I32, "final-known")
+
+	var r = ProtoReader.New(w.Bytes())
+	var capturedUnknown: List[U8] = []
+	var knownVal = ""
+	for !r.IsEof() {
+		let tag = match r.ReadTag() {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e.Message())
+				return
+			}
+		}
+		if tag.fieldNumber == 99 as I32 {
+			knownVal = match r.ReadString() {
+				.Ok(s) => s
+				.Err(e) => {
+					t.Fail(e.Message())
+					return
+				}
+			}
+		} else if tag.fieldNumber == 12 as I32 {
+			capturedUnknown = match r.ReadRawField(tag) {
+				.Ok(raw) => raw
+				.Err(e) => {
+					t.Fail(e.Message())
+					return
+				}
+			}
+		} else {
+			if let .Err(e) = r.SkipField(tag.wireType) {
+				t.Fail("SkipField failed: " + e.Message())
+				return
+			}
+		}
+	}
+	t.Equal(knownVal, "final-known")
+	t.Assert(capturedUnknown.Len() > 0, "expected captured raw unknown field")
+
+	// 1. Truncated varint -> UnexpectedEof
+	var rTrunc = ProtoReader.New([0x80u8, 0x80u8])
+	match rTrunc.ReadVarint() {
+		.Ok(_) => t.Fail("expected UnexpectedEof")
+		.Err(e) => t.Assert(match e {
+			.UnexpectedEof => true
+			_ => false
+		})
+	}
+
+	// 2. Varint overflow: 10th byte = 0x02 (exceeds 64-bit U64)
+	var rOv1 = ProtoReader.New([0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x02u8])
+	match rOv1.ReadVarint() {
+		.Ok(_) => t.Fail("expected VarintOverflow on 10th byte > 1")
+		.Err(e) => t.Assert(match e {
+			.VarintOverflow => true
+			_ => false
+		})
+	}
+
+	// 3. Varint overflow: 11 bytes with continuation bit set on 10th byte
+	var rOv2 = ProtoReader.New([0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x81u8, 0x00u8])
+	match rOv2.ReadVarint() {
+		.Ok(_) => t.Fail("expected VarintOverflow on 11-byte varint")
+		.Err(e) => t.Assert(match e {
+			.VarintOverflow => true
+			_ => false
+		})
+	}
+
+	// 4. Invalid wire type 6 & 7
+	match DecodeTag(Tag(1 as I32, .Varint) | 6u64) {
+		.Ok(_) => t.Fail("expected InvalidWireType(6)")
+		.Err(e) => t.Assert(match e {
+			.InvalidWireType(_) => true
+			_ => false
+		})
+	}
+
+	// 5. Invalid field number 0
+	match DecodeTag(0u64) {
+		.Ok(_) => t.Fail("expected InvalidFieldNumber(0)")
+		.Err(e) => t.Assert(match e {
+			.InvalidFieldNumber(_) => true
+			_ => false
+		})
+	}
+
+	// 6. Truncated length-delimited payload
+	var rBadLen = ProtoReader.New([0x05u8, 0x41u8, 0x42u8])
+	match rBadLen.ReadBytes() {
+		.Ok(_) => t.Fail("expected UnexpectedEof on truncated bytes")
+		.Err(e) => t.Assert(match e {
+			.UnexpectedEof => true
+			_ => false
+		})
+	}
+
+	// 7. Invalid UTF-8 in ReadString (surrogate U+D800: ED A0 80)
+	var rBadUtf8 = ProtoReader.New([0x03u8, 0xEDu8, 0xA0u8, 0x80u8])
+	match rBadUtf8.ReadString() {
+		.Ok(_) => t.Fail("expected InvalidUtf8")
+		.Err(e) => t.Assert(match e {
+			.InvalidUtf8 => true
+			_ => false
+		})
+	}
+
+	// 8. Recursion depth limit exceeded
+	var nested: List[U8] = [0x08u8, 0x01u8]
+	var di = 0
+	for di < 5 {
+		var nw = ProtoWriter.New()
+		nw.WriteMessageField(1 as I32, nested)
+		nested = nw.Bytes()
+		di += 1
+	}
+	var rRec = ProtoReader.New(nested)
+	rRec.SetMaxDepth(2)
+	var hitLimit = false
+	var cur = rRec
+	var step = 0
+	for step < 5 {
+		_ = match cur.ReadTag() {
+			.Ok(v) => v
+			.Err(_) => break
+		}
+		match cur.ReadSubReader() {
+			.Ok(next) => {
+				cur = next
+			}
+			.Err(e) => {
+				hitLimit = match e {
+					.RecursionLimitExceeded => true
+					_ => false
+				}
+				break
+			}
+		}
+		step += 1
+	}
+	t.Assert(hitLimit, "expected RecursionLimitExceeded at depth 2")
+}
+
+// ============================================================================
+// 2. .proto Lexer & Schema Parser Tests (proto3, proto2, errors)
+// ============================================================================
+
+@Test
+fun TestParseFullProto3SchemaWithNestedOneofMapServiceComments(t: ^testing.Test) {
+	let src = """
+		// Leading line comment
+		syntax = "proto3";
+
+		/* Block comment spanning
+		   multiple lines */
+		package acme.v1;
+
+		import "google/protobuf/timestamp.proto";
+		import public "common/types.proto";
+		import weak "legacy/old.proto";
+
+		option go_package = "example.com/acme/v1;acmev1";
+		option (custom.file_opt).tag = { name: "demo" level: 3 };
+
+		enum Status {
+			option allow_alias = true;
+			STATUS_UNSPECIFIED = 0;
+			STATUS_ACTIVE = 1;
+			STATUS_RUNNING = 1;
+			STATUS_LEGACY = -1;
+			reserved 99, 100 to max;
+			reserved "STATUS_OLD";
+		}
+
+		message User {
+			reserved 50, 60 to 70;
+			reserved "legacy_name", "old_id";
+
+			enum Role {
+				ROLE_GUEST = 0;
+				ROLE_ADMIN = 2;
+			}
+
+			message Address {
+				string city = 1;
+				int32 zip = 2;
+			}
+
+			int64 id = 1;
+			string package = 2; // contextual keyword as field name
+			optional string nickname = 3;
+			sint64 balance = 4;
+			repeated int32 scores = 5 [packed = false];
+			map<string, int64> counters = 6;
+			Address home = 7;
+			Role role = 8;
+			Status status = 9;
+
+			oneof contact {
+				string email = 10;
+				int64 phone = 11;
+				Address mail_addr = 12;
+			}
+		}
+
+		service UserService {
+			rpc GetUser (User) returns (User);
+			rpc UploadUsers (stream User) returns (User) {
+				option deprecated = true;
+			}
+			rpc WatchUsers (User) returns (stream User);
+			rpc ChatUsers (stream User) returns (stream User);
+		}
+		"""
+
+	let fd = match ParseProtoNamed("acme/user.proto", src) {
+
+		.Ok(f) => f
+		.Err(e) => {
+			t.Fail("unexpected parse error: " + e.Format())
+			return
+		}
+	}
+
+	t.Equal(fd.name, "acme/user.proto")
+	t.Assert(fd.syntax == .Proto3)
+	t.Equal(fd.packageName, "acme.v1")
+	t.Equal(fd.imports.Len(), 3)
+	t.Equal(fd.imports[0].path, "google/protobuf/timestamp.proto")
+	t.Assert(!fd.imports[0].isPublic && !fd.imports[0].isWeak)
+	t.Assert(fd.imports[1].isPublic)
+	t.Assert(fd.imports[2].isWeak)
+	t.Equal(fd.options.Len(), 2)
+	t.Equal(fd.options[0].name, "go_package")
+	t.Equal(fd.options[0].value, "example.com/acme/v1;acmev1")
+
+	t.Equal(fd.enums.Len(), 1)
+	let st = fd.enums[0]
+	t.Equal(st.name, "Status")
+	t.Assert(st.allowAlias)
+	t.Equal(st.values.Len(), 4)
+	t.Equal(st.values[3].name, "STATUS_LEGACY")
+	t.Equal(st.values[3].number as I64, -1)
+	t.Equal(st.reservedNumbers.Len(), 2)
+	t.Equal(st.reservedNames.Len(), 1)
+
+	t.Equal(fd.messages.Len(), 1)
+	let user = fd.messages[0]
+	t.Equal(user.name, "User")
+	t.Equal(user.nestedEnums.Len(), 1)
+	t.Equal(user.nestedEnums[0].name, "Role")
+	t.Equal(user.nestedMessages.Len(), 1)
+	t.Equal(user.nestedMessages[0].name, "Address")
+	t.Equal(user.fields.Len(), 9)
+	t.Equal(user.fields[1].name, "package")
+	t.Assert(user.fields[2].label == .Optional)
+	t.Assert(user.fields[4].label == .Repeated && user.fields[4].hasPackedOption && !user.fields[4].packedOptionValue)
+	t.Assert(user.fields[5].isMap && user.fields[5].mapKeyType == "string" && user.fields[5].mapValueType == "int64")
+	t.Equal(user.oneofs.Len(), 1)
+	t.Equal(user.oneofs[0].name, "contact")
+	t.Equal(user.oneofs[0].fields.Len(), 3)
+	t.Equal(user.reservedNumbers.Len(), 2)
+	t.Equal(user.reservedNames.Len(), 2)
+
+	t.Equal(fd.services.Len(), 1)
+	let svc = fd.services[0]
+	t.Equal(svc.name, "UserService")
+	t.Equal(svc.methods.Len(), 4)
+	t.Assert(!svc.methods[0].clientStreaming && !svc.methods[0].serverStreaming)
+	t.Assert(svc.methods[1].clientStreaming && !svc.methods[1].serverStreaming)
+	t.Equal(svc.methods[1].options.Len(), 1)
+	t.Assert(!svc.methods[2].clientStreaming && svc.methods[2].serverStreaming)
+	t.Assert(svc.methods[3].clientStreaming && svc.methods[3].serverStreaming)
+}
+
+@Test
+fun TestParseProto2AndSyntaxErrorDiagnostics(t: ^testing.Test) {
+	let proto2Src = """
+		syntax = "proto2";
+		package legacy;
+
+		message Record {
+			required int32 id = 1;
+			optional string label = 2 [default = "untitled"];
+			repeated int32 values = 3 [packed = true];
+			extensions 100 to 199, 1000 to max;
+		}
+		"""
+	let fd = match ParseProtoNamed("legacy.proto", proto2Src) {
+		.Ok(f) => f
+		.Err(e) => {
+			t.Fail("unexpected proto2 parse error: " + e.Format())
+			return
+		}
+	}
+	t.Assert(fd.syntax == .Proto2)
+	t.Equal(fd.messages[0].fields.Len(), 3)
+	t.Assert(fd.messages[0].fields[0].label == .Required)
+	t.Equal(fd.messages[0].fields[1].defaultValue, "untitled")
+	t.Assert(fd.messages[0].fields[2].hasPackedOption && fd.messages[0].fields[2].packedOptionValue)
+
+	// Error 1: required in proto3
+	match ParseProtoNamed("bad1.proto", "syntax = \"proto3\";\nmessage M {\n  required int32 a = 1;\n}\n") {
+		.Ok(_) => t.Fail("expected error for required in proto3")
+		.Err(e) => {
+			t.Equal(e.file, "bad1.proto")
+			t.Equal(e.line, 3)
+			t.Assert(e.message.Contains("required"))
+		}
+	}
+
+	// Error 2: reserved implementation field number 19000
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 19000; }") {
+		.Ok(_) => t.Fail("expected error for field number 19000")
+		.Err(e) => t.Assert(e.message.Contains("19000..19999"))
+	}
+
+	// Error 3: duplicate field number
+	match ParseProto("syntax = \"proto3\"; message M { int32 a = 1; string b = 1; }") {
+		.Ok(_) => t.Fail("expected error for duplicate field number")
+		.Err(e) => t.Assert(e.message.Contains("duplicate field number"))
+	}
+
+	// Error 4: duplicate enum value without allow_alias
+	match ParseProto("syntax = \"proto3\"; enum E { A = 0; B = 0; }") {
+		.Ok(_) => t.Fail("expected error for duplicate enum number")
+		.Err(e) => t.Assert(e.message.Contains("allow_alias"))
+	}
+
+	// Error 5: invalid map key type
+	match ParseProto("syntax = \"proto3\"; message M { map<float, string> m = 1; }") {
+		.Ok(_) => t.Fail("expected error for map<float, ...>")
+		.Err(e) => t.Assert(e.message.Contains("invalid map key type"))
+	}
+
+	// Error 6: unterminated block comment
+	match ParseProtoNamed("unterm.proto", "syntax = \"proto3\";\n/* never closed") {
+		.Ok(_) => t.Fail("expected error for unterminated block comment")
+		.Err(e) => {
+			t.Equal(e.line, 2)
+			t.Equal(e.col, 1)
+			t.Assert(e.message.Contains("unterminated block comment"))
+		}
+	}
+}
+
+// ============================================================================
+// 3. Codegen Unit & std.gen Emission Tests
+// ============================================================================
+
+@Test
+fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
+	let tmp = t.TempDir().Replace("\\", "/")
+	let protoDir = tmp + "/protos"
+	let outDir = tmp + "/gen_out"
+	let diagPath = tmp + "/diag.txt"
+	t.Assert(fs.EnsureDir(protoDir).Ok() != .None)
+
+	let p1 = protoDir + "/hello.proto"
+	let p2 = protoDir + "/bad.proto"
+	let helloSrc = """
+		syntax = "proto3";
+		package demo.greeter;
+
+		message HelloRequest {
+			string name = 1;
+		}
+		message HelloReply {
+			string message = 1;
+		}
+		service Greeter {
+			rpc SayHello (HelloRequest) returns (HelloReply);
+		}
+		"""
+	t.Assert(fs.WriteText(p1, helloSrc).Ok() != .None)
+	t.Assert(fs.WriteText(p2, "syntax = \"proto3\";\nmessage Broken { int32 a = ; }\n").Ok() != .None)
+
+	// Determinism check
+	let gen1 = match GenerateFromProtoSourceDefault("hello.proto", helloSrc) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.Format())
+			return
+		}
+	}
+	let gen2 = match GenerateFromProtoSourceDefault("hello.proto", helloSrc) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.Format())
+			return
+		}
+	}
+	t.Equal(gen1, gen2, "codegen output must be 100% deterministic")
+	t.Assert(gen1.Contains("pub const GREETER_SERVICE_NAME: String = \"demo.greeter.Greeter\""))
+	t.Assert(gen1.Contains("pub const GREETER_SAY_HELLO_PATH: String = \"/demo.greeter.Greeter/SayHello\""))
+	t.Assert(gen1.Contains("pub fun GreeterServiceDescriptor() -> protobuf.ServiceMetadata"))
+
+	// RunInput succeeds and emits hello.pb.gen.lin
+	let inp1 = gen.GenInput{
+		phase: "pre"
+		projectDir: tmp
+		outputDir: outDir
+		inputs: [p1]
+		snapshotPath: ""
+		snapshotJson: ""
+		diagOutPath: diagPath
+	}
+	t.Equal(RunInput(inp1, CodegenOptions.Default()), 0)
+	t.Assert(fs.Exists(outDir + "/hello.pb.gen.lin"))
+
+	// Replacing input with another proto cleans up stale hello.pb.gen.lin
+	let p3 = protoDir + "/other.proto"
+	t.Assert(fs.WriteText(p3, "syntax = \"proto3\"; message Ping { int32 seq = 1; }\n").Ok() != .None)
+	let inp2 = gen.GenInput{
+		phase: "pre"
+		projectDir: tmp
+		outputDir: outDir
+		inputs: [p3]
+		snapshotPath: ""
+		snapshotJson: ""
+		diagOutPath: diagPath
+	}
+	t.Equal(RunInput(inp2, CodegenOptions.Default()), 0)
+	t.Assert(fs.Exists(outDir + "/other.pb.gen.lin"))
+	t.Assert(!fs.Exists(outDir + "/hello.pb.gen.lin"), "stale hello.pb.gen.lin must be cleaned up")
+
+	// Broken proto reports source-mapped diagnostic and exits 1
+	let inpBad = gen.GenInput{
+		phase: "pre"
+		projectDir: tmp
+		outputDir: outDir
+		inputs: [p2]
+		snapshotPath: ""
+		snapshotJson: ""
+		diagOutPath: diagPath
+	}
+	t.Equal(RunInput(inpBad, CodegenOptions.Default()), 1)
+	let diagText = fs.ReadText(diagPath).Ok() ?? ""
+	t.Assert(diagText.Contains("error|" + p2 + "|2|"), "expected line-mapped diagnostic: " + diagText)
+}
+
+// ============================================================================
+// 4. End-to-End Codegen Compile + Run Tests (Direct & [[generators]] pre-phase)
+// ============================================================================
+
+@Test
+fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
+	let linBin = FindLocalLinBinary()
+	let pbDir = FindLocalProtobufDir()
+	if linBin == "" || pbDir == "" { return }
+
+	let protoSchema = """
+		syntax = "proto3";
+		package shop.v1;
+
+		enum Priority {
+			option allow_alias = true;
+			PRIORITY_UNSPECIFIED = 0;
+			PRIORITY_LOW = 1;
+			PRIORITY_HIGH = 2;
+			PRIORITY_URGENT = 2;
+			PRIORITY_BACKLOG = -1;
+		}
+
+		message Profile {
+			enum Tier {
+				TIER_FREE = 0;
+				TIER_PRO = 1;
+			}
+
+			message Address {
+				string city = 1;
+				int32 zip = 2;
+			}
+
+			int64 user_id = 1;
+			sint64 delta_balance = 2;
+			uint32 flags = 3;
+			fixed64 trace_id = 4;
+			sfixed32 offset = 5;
+			bool active = 6;
+			float ratio = 7;
+			double precision = 8;
+			string display_name = 9;
+			bytes raw_token = 10;
+			optional string nickname = 11;
+			Priority priority = 12;
+			Tier tier = 13;
+			Address home = 14;
+			repeated int32 scores = 15;
+			repeated sint32 unpacked_deltas = 16 [packed = false];
+			repeated string tags = 17;
+			repeated Priority history = 18;
+			map<string, int64> metrics = 19;
+			map<int32, Address> locations = 20;
+
+			oneof auth {
+				string api_key = 21;
+				int64 session_id = 22;
+				Address verified_addr = 23;
+			}
+		}
+
+		message TreeNode {
+			string label = 1;
+			TreeNode next = 2;
+		}
+
+		message Empty {}
+
+		service ProfileService {
+			rpc GetProfile (Profile) returns (Profile);
+			rpc SyncProfiles (stream Profile) returns (stream Profile);
+		}
+		"""
+
+	let generatedCode = match GenerateFromProtoSourceDefault("proto/profile.proto", protoSchema) {
+
+		.Ok(code) => code
+		.Err(e) => {
+			t.Fail("codegen failed: " + e.Format())
+			return
+		}
+	}
+
+	let tmp = t.TempDir().Replace("\\", "/")
+	let projDir = tmp + "/e2e_pb_app"
+	let srcDir = projDir + "/src"
+	t.Assert(fs.EnsureDir(srcDir).Ok() != .None)
+
+	if tmp.StartsWith("/") || tmp.Contains(":") { return }
+	let relPbDir = RelPathFromDir(projDir, pbDir)
+	let tomlTemplate = """
+		[package]
+		name = "e2e_pb_app"
+		version = "0.1.0"
+		entry = "src"
+
+		[dependencies]
+		protobuf = { path = "__PB_DIR__" }
+		"""
+	let tomlSrc = tomlTemplate.Replace("__PB_DIR__", relPbDir)
+	let testSrc = """
+		@file:When(BuildTarget.IS_TEST)
+
+		import protobuf
+		import std.testing
+
+		@Test
+		fun TestGeneratedProtobufRoundTripAndUnknownSkipping(t: ^testing.Test) {
+			// 1. Enum ToProto / FromProto (including negative value, alias, and invalid value error)
+			t.Equal(Priority.PriorityHigh.ToProto() as I64, 2)
+			t.Equal(Priority.PriorityUrgent.ToProto() as I64, 2)
+			t.Equal(Priority.PriorityBacklog.ToProto() as I64, -1)
+			match Priority.FromProto((-1) as I32) {
+				.Ok(ev) => t.Assert(ev == .PriorityBacklog)
+				.Err(e) => t.Fail(e.Message())
+			}
+			match Priority.FromProto(2 as I32) {
+				.Ok(ev) => t.Assert(ev == .PriorityHigh)
+				.Err(e) => t.Fail(e.Message())
+			}
+			match Priority.FromProto(999 as I32) {
+				.Ok(_) => t.Fail("expected InvalidEnumValue")
+				.Err(e) => t.Assert(match e { .InvalidEnumValue(_) => true; _ => false })
+			}
+
+			// 2. Full Profile round-trip encode -> decode
+			var p = Profile.New()
+			p.userId = 42424242
+			p.deltaBalance = -987654321
+			p.flags = 0xCAFEu32
+			p.traceId = 0x1122334455667788u64
+			p.offset = (-77) as I32
+			p.active = true
+			p.ratio = (-2.5) as F32
+			p.precision = 3.141592653589793
+			p.displayName = "Alice Lin"
+			p.rawToken = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+			p.nickname = .Some("")
+			p.priority = .PriorityBacklog
+			p.tier = .TierPro
+			p.home = .Some(Profile_Address{ city: "Shanghai"; zip: 200000 as I32 })
+			p.scores = [3 as I32, 270 as I32, 86942 as I32]
+			p.unpackedDeltas = [(-1) as I32, 2 as I32, (-3) as I32]
+			p.tags = ["pure", "lin", "protobuf"]
+			p.history = [.PriorityLow, .PriorityHigh, .PriorityBacklog]
+			p.metrics.Set("latency", 15)
+			p.metrics.Set("qps", 50000)
+			p.locations.Set(1 as I32, Profile_Address{ city: "Beijing"; zip: 100000 as I32 })
+			p.auth = .Some(.VerifiedAddr(Profile_Address{ city: "Shenzhen"; zip: 518000 as I32 }))
+
+			let wire = p.EncodeProto()
+			let dec = match Profile.DecodeProto(wire) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail("DecodeProto failed: " + e.Message())
+					return
+				}
+			}
+
+			t.Equal(dec.userId, 42424242)
+			t.Equal(dec.deltaBalance, -987654321)
+			t.Assert(dec.flags == 0xCAFEu32)
+			t.Assert(dec.traceId == 0x1122334455667788u64)
+			t.Equal(dec.offset as I64, -77)
+			t.Assert(dec.active)
+			t.Assert(protobuf.F32ToBits(dec.ratio) == protobuf.F32ToBits((-2.5) as F32))
+			t.Assert(protobuf.F64ToBits(dec.precision) == protobuf.F64ToBits(3.141592653589793))
+			t.Equal(dec.displayName, "Alice Lin")
+			t.Equal(dec.rawToken.Len(), 4)
+			t.Assert(dec.rawToken[0] == 0xDEu8 && dec.rawToken[3] == 0xEFu8)
+			match dec.nickname {
+				.Some(nick) => t.Equal(nick, "", "explicit optional empty string must preserve presence")
+				.None => t.Fail("expected .Some(empty) for optional nickname")
+			}
+			t.Assert(dec.priority == .PriorityBacklog)
+			t.Assert(dec.tier == .TierPro)
+			match dec.home {
+				.Some(a) => {
+					t.Equal(a.city, "Shanghai")
+					t.Equal(a.zip as I64, 200000)
+				}
+				.None => t.Fail("expected home address")
+			}
+			t.Equal(dec.scores.Len(), 3)
+			t.Equal(dec.scores[2] as I64, 86942)
+			t.Equal(dec.unpackedDeltas.Len(), 3)
+			t.Equal(dec.unpackedDeltas[0] as I64, -1)
+			t.Equal(dec.unpackedDeltas[2] as I64, -3)
+			t.Equal(dec.tags.Len(), 3)
+			t.Equal(dec.tags[2], "protobuf")
+			t.Equal(dec.history.Len(), 3)
+			t.Assert(dec.history[2] == .PriorityBacklog)
+			t.Equal(dec.metrics.GetOr("latency", 0), 15)
+			t.Equal(dec.metrics.GetOr("qps", 0), 50000)
+			match dec.locations.Get(1 as I32) {
+				.Some(loc) => t.Equal(loc.city, "Beijing")
+				.None => t.Fail("expected locations[1]")
+			}
+			match dec.auth {
+				.Some(a) => match a {
+					.VerifiedAddr(va) => t.Equal(va.city, "Shenzhen")
+					_ => t.Fail("expected VerifiedAddr oneof arm")
+				}
+				.None => t.Fail("expected auth oneof")
+			}
+
+			// 3. Unknown field skipping & unpacked decoding of a proto3 packed repeated field & submessage merge
+			var customW = protobuf.ProtoWriter.New()
+			customW.WriteStringField(999 as I32, "unknown-before")
+			customW.WriteInt32Field(15 as I32, 10 as I32) // unpacked element for scores
+			customW.WriteInt32Field(15 as I32, 20 as I32) // unpacked element for scores
+			customW.WriteFixed64Field(998 as I32, 0x123456789ABCDEF0u64)
+			var part1 = Profile_Address{ city: "Hangzhou"; zip: 0 as I32 }
+			var part2 = Profile_Address{ city: ""; zip: 310000 as I32 }
+			customW.WriteMessageField(14 as I32, part1.EncodeProto())
+			customW.WriteMessageField(14 as I32, part2.EncodeProto())
+			customW.WriteInt64Field(22 as I32, 777) // oneof session_id
+
+			let merged = match Profile.DecodeProto(customW.Bytes()) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail("merged decode failed: " + e.Message())
+					return
+				}
+			}
+			t.Equal(merged.scores.Len(), 2)
+			t.Equal(merged.scores[0] as I64, 10)
+			t.Equal(merged.scores[1] as I64, 20)
+			match merged.home {
+				.Some(h) => {
+					t.Equal(h.city, "Hangzhou")
+					t.Equal(h.zip as I64, 310000)
+				}
+				.None => t.Fail("expected merged home address")
+			}
+			match merged.auth {
+				.Some(a) => match a {
+					.SessionId(sid) => t.Equal(sid, 777)
+					_ => t.Fail("expected SessionId oneof arm")
+				}
+				.None => t.Fail("expected auth oneof")
+			}
+
+			// 4. Recursive TreeNode round-trip
+			let leaf = TreeNode{ label: "leaf"; next: .None }
+			let root = TreeNode{ label: "root"; next: .Some(box leaf) }
+			let decTree = match TreeNode.DecodeProto(root.EncodeProto()) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail(e.Message())
+					return
+				}
+			}
+			t.Equal(decTree.label, "root")
+			match decTree.next {
+				.Some(n) => t.Equal((*n).label, "leaf")
+				.None => t.Fail("expected leaf child")
+			}
+
+			// 5. Empty message skips unknown fields cleanly
+			var ew = protobuf.ProtoWriter.New()
+			ew.WriteStringField(5 as I32, "ignored")
+			match Empty.DecodeProto(ew.Bytes()) {
+				.Ok(_) => {}
+				.Err(e) => t.Fail(e.Message())
+			}
+
+			// 6. Service descriptor metadata constants
+			t.Equal(PROFILE_SERVICE_SERVICE_NAME, "shop.v1.ProfileService")
+			t.Equal(PROFILE_SERVICE_GET_PROFILE_PATH, "/shop.v1.ProfileService/GetProfile")
+			t.Equal(PROFILE_SERVICE_SYNC_PROFILES_PATH, "/shop.v1.ProfileService/SyncProfiles")
+			let desc = ProfileServiceServiceDescriptor()
+			t.Equal(desc.fullName, "shop.v1.ProfileService")
+			t.Equal(desc.methods.Len(), 2)
+			t.Assert(!desc.methods[0].clientStreaming && !desc.methods[0].serverStreaming)
+			t.Assert(desc.methods[1].clientStreaming && desc.methods[1].serverStreaming)
+		}
+		"""
+
+	t.Assert(fs.WriteText(projDir + "/lin.toml", tomlSrc).Ok() != .None)
+	t.Assert(fs.WriteText(srcDir + "/profile.pb.gen.lin", generatedCode).Ok() != .None)
+	t.Assert(fs.WriteText(srcDir + "/profile_test.lin", testSrc).Ok() != .None)
+
+	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + projDir + "'")
+	t.Equal(checkRc, 0, "generated code must pass lin check --deny-warnings")
+	let testRc = os.RunCmd("'" + linBin + "' test '" + projDir + "' --no-cache")
+	t.Equal(testRc, 0, "generated code must pass runtime round-trip tests")
+
+	// Also verify full [[generators]] (phase = "pre") pipeline invoking `protobuf.RunCli()`!
+	let preProj = tmp + "/pre_gen_pb_app"
+	t.Assert(fs.EnsureDir(preProj + "/src").Ok() != .None)
+	t.Assert(fs.EnsureDir(preProj + "/proto").Ok() != .None)
+
+	let orderProto = """
+		syntax = "proto3";
+		package orders.v1;
+
+		message OrderItem {
+			string sku = 1;
+			int32 qty = 2;
+		}
+
+		message Order {
+			int64 id = 1;
+			repeated OrderItem items = 2;
+		}
+
+		service OrderService {
+			rpc CreateOrder (Order) returns (Order);
+		}
+		"""
+	let relPrePbDir = RelPathFromDir(preProj, pbDir)
+	let preTomlTemplate = """
+		[package]
+		name = "pre_gen_pb_app"
+		version = "0.1.0"
+		entry = "src"
+
+		[dependencies]
+		protobuf = { path = "__PB_DIR__" }
+
+		[[generators]]
+		name = "pb"
+		phase = "pre"
+		entry = "proto_gen.lin"
+		inputs = ["proto/order.proto"]
+		output = ".lin/gen/pb"
+		"""
+	let preToml = preTomlTemplate.Replace("__PB_DIR__", relPrePbDir)
+	let preGenEntry = "import protobuf\n\npub fun Main() -> I64 {\n\tprotobuf.RunCli()\n}\n"
+	let preTest = """
+		@file:When(BuildTarget.IS_TEST)
+
+		import pb
+		import std.testing
+
+		@Test
+		fun TestPrePhaseGeneratorEndToEnd(t: ^testing.Test) {
+			var ord = pb.Order.New()
+			ord.id = 9001
+			ord.items.Push(pb.OrderItem{ sku: "BOOK-1"; qty: 3 as I32 })
+			ord.items.Push(pb.OrderItem{ sku: "PEN-2"; qty: 5 as I32 })
+			let bytes = ord.EncodeProto()
+			let got = match pb.Order.DecodeProto(bytes) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail(e.Message())
+					return
+				}
+			}
+			t.Equal(got.id, 9001)
+			t.Equal(got.items.Len(), 2)
+			t.Equal(got.items[0].sku, "BOOK-1")
+			t.Equal(got.items[1].qty as I64, 5)
+			t.Equal(pb.ORDER_SERVICE_CREATE_ORDER_PATH, "/orders.v1.OrderService/CreateOrder")
+		}
+		"""
+	t.Assert(fs.WriteText(preProj + "/lin.toml", preToml).Ok() != .None)
+	t.Assert(fs.WriteText(preProj + "/proto_gen.lin", preGenEntry).Ok() != .None)
+	t.Assert(fs.WriteText(preProj + "/proto/order.proto", orderProto).Ok() != .None)
+	t.Assert(fs.WriteText(preProj + "/src/order_test.lin", preTest).Ok() != .None)
+
+	let preRc = os.RunCmd("'" + linBin + "' test '" + preProj + "' --no-cache")
+	t.Equal(preRc, 0, "full [[generators]] phase=pre pipeline invoking protobuf.RunCli() must pass")
+}
+
+@Test
+fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
+	var w = ProtoWriter.New()
+	w.WritePackedInt64(1 as I32, [-100, 0, 100])
+	w.WritePackedUInt32(2 as I32, [1u32, 300u32])
+	w.WritePackedUInt64(3 as I32, [1u64, 0xFFFFFFFFFFFFFFFFu64])
+	w.WritePackedSInt64(4 as I32, [-500, 500])
+	w.WritePackedFixed32(5 as I32, [0x11223344u32, 0x55667788u32])
+	w.WritePackedSFixed32(6 as I32, [-10 as I32, 10 as I32])
+	w.WritePackedFixed64(7 as I32, [1u64, 2u64])
+	w.WritePackedSFixed64(8 as I32, [-9999999999, 9999999999])
+	w.WritePackedEnum(9 as I32, [0 as I32, 1 as I32, -1 as I32])
+
+	let raw = w.Bytes()
+	var r = ProtoReader.FromRange(raw, 0, raw.Len(), 32)
+	t.Equal(r.Position(), 0)
+	t.Equal(r.Remaining(), raw.Len())
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pi64 = match r.ReadPackedInt64() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pi64.Len(), 3)
+	t.Equal(pi64[0], -100)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pu32 = match r.ReadPackedUInt32() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pu32.Len(), 2)
+	t.Assert(pu32[1] == 300u32)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pu64 = match r.ReadPackedUInt64() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pu64.Len(), 2)
+	t.Assert(pu64[1] == 0xFFFFFFFFFFFFFFFFu64)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let ps64 = match r.ReadPackedSInt64() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(ps64.Len(), 2)
+	t.Equal(ps64[0], -500)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pf32 = match r.ReadPackedFixed32() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pf32.Len(), 2)
+	t.Assert(pf32[0] == 0x11223344u32)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let psf32 = match r.ReadPackedSFixed32() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(psf32.Len(), 2)
+	t.Equal(psf32[0] as I64, -10)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let pf64 = match r.ReadPackedFixed64() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(pf64.Len(), 2)
+	t.Assert(pf64[1] == 2u64)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let psf64 = match r.ReadPackedSFixed64() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(psf64.Len(), 2)
+	t.Equal(psf64[0], -9999999999)
+
+	_ = match r.ReadTag() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	let penum = match r.ReadPackedEnum() {
+
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+
+	t.Equal(penum.Len(), 3)
+	t.Equal(penum[2] as I64, -1)
+	t.Assert(r.IsEof())
+
+	// Verify WireType & ProtoError formatting helpers
+	t.Equal(WireType.Varint.Name(), "Varint(0)")
+	t.Equal(WireType.Fixed32.ToString(), "Fixed32(5)")
+	t.Assert(ProtoError.UnexpectedEof.ToString().Contains("unexpected end of input"))
+	t.Assert(ProtoError.VarintOverflow.Message().Contains("10-byte"))
+	t.Assert(ProtoError.UnexpectedWireType(3 as I32, .Varint, .Fixed32).Message().Contains("field 3"))
+}
+
+@Test
+fun TestGenerateFilesCollisionAndProto2Codegen(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("a/common.proto", "syntax = \"proto2\";\nmessage Legacy {\n  required int32 id = 1;\n  optional string note = 2;\n  repeated int32 unpacked = 3;\n  repeated int32 packed = 4 [packed = true];\n}\n")
+	files.Set("b/common.proto", "syntax = \"proto3\";\nmessage Other { string type = 1; }\n")
+
+	let genOut = GenerateFiles(files, CodegenOptions{ protobufImport: ""; emitBanner: false })
+	t.Equal(genOut.diagnostics.Len(), 0)
+	t.Assert(genOut.files.Has("common.pb.gen.lin"))
+	t.Assert(genOut.files.Has("common_1.pb.gen.lin"))
+
+	let legacyCode = genOut.files.GetOr("common.pb.gen.lin", "")
+	t.Assert(!legacyCode.Contains("import protobuf"), "empty protobufImport must omit import")
+	t.Assert(legacyCode.Contains("pub note: ?String = .None"), "proto2 optional field should generate ?String")
+	t.Assert(legacyCode.Contains("w.WriteInt32Field(1 as I32, self.id)"), "proto2 required field must always encode")
+	t.Assert(legacyCode.Contains("for __el in self.unpacked {"), "proto2 repeated defaults to unpacked")
+	t.Assert(legacyCode.Contains("w.WritePackedInt32(4 as I32, self.packed)"), "proto2 [packed = true] must emit packed writer")
+
+	let otherCode = genOut.files.GetOr("common_1.pb.gen.lin", "")
+	t.Assert(otherCode.Contains("pub type_: String = \"\""), "Lin keyword 'type' must be escaped to 'type_'")
+}
