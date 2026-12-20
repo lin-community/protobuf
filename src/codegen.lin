@@ -284,7 +284,6 @@ def GenContext {
 			w: CodeBuf.New()
 		}
 		ctx.RegisterAllTypes()
-		ctx.BuildMsgDependencyGraph()
 		ctx
 	}
 
@@ -406,14 +405,9 @@ def GenContext {
 		if let .Some(r) = self.TryResolveType(scope, rawType) {
 			return r
 		}
-		// Fallback for unvalidated direct GenerateFile calls; GenerateFromProtoSource rejects unresolved types.
-		let fallback = ToPascalCase(LastSegment(rawType))
-		ResolvedType{
-			kind: .Message
-			protoType: rawType
-			linName: fallback
-			enumDefaultVariant: ""
-		}
+		// PB-OPT-3: never silently fall back to LastSegment PascalCase for unresolved types.
+		// All public entry points validate types first and report an explicit ParseError.
+		panic ("protobuf: unresolved type '" + rawType + "' during code generation")
 	}
 
 	fun ValidateFieldType(self, scope: List[String], messageName: String, f: FieldDescriptor) -> Unit ! ParseError {
@@ -1410,8 +1404,8 @@ def GenContext {
 				self.w.Line("fullPath: " + QuoteLinStr(path))
 				self.w.Line("inputType: " + QuoteLinStr(m.inputType))
 				self.w.Line("outputType: " + QuoteLinStr(m.outputType))
-				self.w.Line("clientStreaming: " + if m.clientStreaming { "true" } else { "false" })
-				self.w.Line("serverStreaming: " + if m.serverStreaming { "true" } else { "false" })
+				self.w.Line("clientStreaming: " + (if m.clientStreaming { "true" } else { "false" }))
+				self.w.Line("serverStreaming: " + (if m.serverStreaming { "true" } else { "false" }))
 				self.w.Dedent()
 				self.w.Line("}" + suffix)
 				mi += 1
@@ -1572,17 +1566,36 @@ fun ScalarReadPackedMethod(protoType: String) -> String {
 // ============================================================================
 
 /// Generates idiomatic pure-Lin source code from a parsed `.proto` `FileDescriptor`.
+///
+/// Validates all field/map value types before generating code. Prefer `TryGenerateFile`
+/// when the descriptor may reference unresolved external/imported types.
+///
+/// # Panics
+///
+/// Panics with an explicit diagnostic if the descriptor contains unresolved field or map
+/// value types (PB-OPT-3); use `TryGenerateFile` to receive a `ParseError` instead.
 pub fun GenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> String {
+	match TryGenerateFile(fd, opts) {
+		.Ok(code) => code
+		.Err(err) => panic ("protobuf: code generation failed: " + err.Format())
+	}
+}
+
+/// Validates and generates idiomatic pure-Lin source code from a parsed `.proto` `FileDescriptor`.
+///
+/// Returns an explicit `ParseError` diagnostic when any field or map value references an
+/// unresolved type (for example an external/imported message that was not provided).
+pub fun TryGenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> String ! ParseError {
 	var ctx = GenContext.New(fd, opts)
-	ctx.Generate()
+	try ctx.ValidateAllTypes()
+	ctx.BuildMsgDependencyGraph()
+	.Ok(ctx.Generate())
 }
 
 /// Parses `.proto` source text and generates Lin source code using the provided `CodegenOptions`.
 pub fun GenerateFromProtoSource(fileName: String, protoSource: String, opts: CodegenOptions) -> String ! ParseError {
 	let fd = try ParseProtoNamed(fileName, protoSource)
-	var ctx = GenContext.New(fd, opts)
-	try ctx.ValidateAllTypes()
-	.Ok(ctx.Generate())
+	TryGenerateFile(fd, opts)
 }
 
 /// Parses `.proto` source text and generates Lin source code using `CodegenOptions.Default()`.

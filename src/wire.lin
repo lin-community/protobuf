@@ -134,13 +134,16 @@ pub struct ProtoTag {
 }
 
 /// Encodes `(fieldNum, wireType)` into a protobuf field tag varint value.
-/// Panics if `fieldNum` is not a valid protobuf field number; use `TryTag` for error handling.
+///
+/// # Panics
+///
+/// Panics if `fieldNum` is not a valid protobuf field number (`1..536870911`, excluding the
+/// reserved `19000..19999` range). Call `TryTag` when you need a `ProtoError` instead.
 pub fun Tag(fieldNum: I32, wireType: WireType) -> U64 {
-	match ValidateFieldNumber(fieldNum) {
-		.Ok(_) => {}
+	match TryTag(fieldNum, wireType) {
+		.Ok(raw) => raw
 		.Err(e) => panic e.Message()
 	}
-	fieldNum as U64 << 3u64 | wireType.ToU32() as U64
 }
 
 /// Validates a protobuf field number (1..536870911, excluding reserved 19000..19999).
@@ -161,6 +164,10 @@ pub fun TryTag(fieldNum: I32, wireType: WireType) -> U64 ! ProtoError {
 }
 
 /// Alias for `Tag(fieldNum, wireType)`.
+///
+/// # Panics
+///
+/// Same contract as `Tag`: panics on an invalid field number; use `TryTag` for a `ProtoError`.
 pub fun EncodeTag(fieldNum: I32, wireType: WireType) -> U64 {
 	Tag(fieldNum, wireType)
 }
@@ -323,9 +330,19 @@ def ProtoWriter {
 	}
 
 	/// Returns a copy of the encoded bytes accumulated in this writer.
+	///
+	/// WORKAROUND(lin): std `List[T]` has no bulk copy/append API yet
+	/// (`LIN_ISSUES.md` ISSUE-019), so this copies bytewise with a direct loop.
 
 	pub fun Bytes(self) -> List[U8] {
-		self.buf.Seq().ToList()
+		let out: List[U8] = []
+		let n = self.buf.Len()
+		var i: I64 = 0
+		for i < n {
+			out.Push(self.buf[i])
+			i += 1
+		}
+		out
 	}
 
 	/// Appends an unsigned 64-bit integer as a base-128 varint (1 to 10 bytes).
@@ -428,10 +445,17 @@ def ProtoWriter {
 	}
 
 	/// Appends a protobuf field tag `(fieldNum << 3) | wireType`.
-	/// Panics if `fieldNum` is invalid; use `TryWriteTag` for error handling.
+	///
+	/// # Panics
+	///
+	/// Panics if `fieldNum` is invalid or in the reserved `19000..19999` range.
+	/// Use `TryWriteTag` for error handling (this method delegates to it internally).
 
 	pub fun WriteTag(var self, fieldNum: I32, wireType: WireType) {
-		self.WriteVarint(Tag(fieldNum, wireType))
+		match self.TryWriteTag(fieldNum, wireType) {
+			.Ok(_) => {}
+			.Err(e) => panic e.Message()
+		}
 	}
 
 	/// Validates `fieldNum` and appends a protobuf field tag.
@@ -443,10 +467,15 @@ def ProtoWriter {
 	}
 
 	/// Appends raw bytes without a length prefix.
+	///
+	/// WORKAROUND(lin): see `LIN_ISSUES.md` ISSUE-019 (no std `List[T]` bulk append).
 
 	pub fun WriteRawBytes(var self, data: List[U8]) {
-		for b in data {
-			self.buf.Push(b)
+		let n = data.Len()
+		var i: I64 = 0
+		for i < n {
+			self.buf.Push(data[i])
+			i += 1
 		}
 	}
 
@@ -454,9 +483,7 @@ def ProtoWriter {
 
 	pub fun WriteBytes(var self, data: List[U8]) {
 		self.WriteVarint(data.Len() as U64)
-		for b in data {
-			self.buf.Push(b)
-		}
+		self.WriteRawBytes(data)
 	}
 
 	/// Appends a length-delimited UTF-8 string (varint byte length followed by UTF-8 bytes).
@@ -478,6 +505,10 @@ def ProtoWriter {
 	}
 
 	// --- Tagged Field Convenience Writers ---
+	//
+	// All `Write*Field` helpers below validate their field number via `WriteTag` and therefore
+	// panic on invalid or reserved field numbers (matching `WriteTag`). Call `TryWriteTag` first
+	// when the field number comes from untrusted input.
 
 	/// Writes a tagged `int32` field.
 
@@ -973,17 +1004,24 @@ def ProtoReader {
 		.Ok(F64FromBits(bits))
 	}
 
+	/// Reads and validates a length prefix.
+	///
+	/// A negative/high-bit length or a length larger than the remaining input is reported as
+	/// `InvalidLength` (PB-4) so callers can distinguish malformed framing from truncated data.
+
 	fun ReadLengthPrefix(var self) -> I64 ! ProtoError {
 		let rawLen = try self.ReadVarint()
 		if rawLen & 0x8000000000000000u64 != 0u64 {
 			return .Err(.InvalidLength(rawLen as I64))
 		}
 		let len = rawLen as I64
-		if len > self.end - self.pos { return .Err(.UnexpectedEof) }
+		if len > self.end - self.pos { return .Err(.InvalidLength(len)) }
 		.Ok(len)
 	}
 
 	/// Reads a length-delimited `bytes` payload.
+	///
+	/// WORKAROUND(lin): see `LIN_ISSUES.md` ISSUE-019 (no std `List[T]` bulk append/prealloc).
 
 	pub fun ReadBytes(var self) -> List[U8] ! ProtoError {
 		let len = try self.ReadLengthPrefix()

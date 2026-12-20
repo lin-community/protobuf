@@ -279,13 +279,12 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 		}
 	}
 	t.Assert(t1.fieldNumber == 1 as I32 && t1.wireType == .Fixed32)
-	t.Assert(match rp.ReadFixed32() {
+	t.Assert((match rp.ReadFixed32() {
 		.Ok(v) => v
 		.Err(_) => 0u32
-	} == 0x12345678u32)
+	}) == 0x12345678u32)
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -293,14 +292,12 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 		}
 	}
 
-	t.Equal(match rp.ReadSFixed32() {
-
+	t.Equal((match rp.ReadSFixed32() {
 		.Ok(v) => v
 		.Err(_) => 0 as I32
-	} as I64, -123456)
+	}) as I64, -123456)
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -308,14 +305,12 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 		}
 	}
 
-	t.Assert(match rp.ReadFixed64() {
-
+	t.Assert((match rp.ReadFixed64() {
 		.Ok(v) => v
 		.Err(_) => 0u64
-	} == 0x0102030405060708u64)
+	}) == 0x0102030405060708u64)
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -324,13 +319,11 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	t.Equal(match rp.ReadSFixed64() {
-
 		.Ok(v) => v
 		.Err(_) => 0
 	}, -987654321012345)
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -339,13 +332,11 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	t.Assert(F32ToBits(match rp.ReadFloat() {
-
 		.Ok(v) => v
 		.Err(_) => 0.0 as F32
 	}) == F32ToBits(-2.5 as F32))
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -354,13 +345,11 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	t.Assert(F64ToBits(match rp.ReadDouble() {
-
 		.Ok(v) => v
 		.Err(_) => 0.0
 	}) == F64ToBits(3.141592653589793))
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -369,7 +358,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	let ps32 = match rp.ReadPackedSInt32() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -382,7 +370,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	t.Equal(ps32[3] as I64, -2)
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -391,7 +378,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	let pf = match rp.ReadPackedFloat() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -403,7 +389,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	t.Assert(F32ToBits(pf[0]) == 0x3F800000u32)
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -412,7 +397,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	let pd = match rp.ReadPackedDouble() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -424,7 +408,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	t.Assert(F64ToBits(pd[1]) == F64ToBits(-1.25))
 
 	_ = match rp.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -433,7 +416,6 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 	}
 
 	let pb = match rp.ReadPackedBool() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -544,14 +526,14 @@ fun TestWireSkipFieldUnknownPreservationAndMalformedErrors(t: ^testing.Test) {
 		})
 	}
 
-	// 6. Truncated length-delimited payload
+	// 6. Overlong length-delimited payload (declared length > remaining bytes)
 	var rBadLen = ProtoReader.New([0x05u8, 0x41u8, 0x42u8])
 	match rBadLen.ReadBytes() {
-		.Ok(_) => t.Fail("expected UnexpectedEof on truncated bytes")
+		.Ok(_) => t.Fail("expected InvalidLength on overlong length prefix")
 		.Err(e) => t.Assert(match e {
-			.UnexpectedEof => true
+			.InvalidLength(5) => true
 			_ => false
-		})
+		}, "expected InvalidLength(5), got " + e.Message())
 	}
 
 	// 7. Invalid UTF-8 in ReadString (surrogate U+D800: ED A0 80)
@@ -673,7 +655,6 @@ fun TestParseFullProto3SchemaWithNestedOneofMapServiceComments(t: ^testing.Test)
 		"""
 
 	let fd = match ParseProtoNamed("acme/user.proto", src) {
-
 		.Ok(f) => f
 		.Err(e) => {
 			t.Fail("unexpected parse error: " + e.Format())
@@ -974,7 +955,6 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 		"""
 
 	let generatedCode = match GenerateFromProtoSourceDefault("proto/profile.proto", protoSchema) {
-
 		.Ok(code) => code
 		.Err(e) => {
 			t.Fail("codegen failed: " + e.Format())
@@ -1284,7 +1264,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Equal(r.Remaining(), raw.Len())
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1293,7 +1272,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let pi64 = match r.ReadPackedInt64() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1305,7 +1283,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Equal(pi64[0], -100)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1314,7 +1291,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let pu32 = match r.ReadPackedUInt32() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1326,7 +1302,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Assert(pu32[1] == 300u32)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1335,7 +1310,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let pu64 = match r.ReadPackedUInt64() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1347,7 +1321,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Assert(pu64[1] == 0xFFFFFFFFFFFFFFFFu64)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1356,7 +1329,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let ps64 = match r.ReadPackedSInt64() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1368,7 +1340,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Equal(ps64[0], -500)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1377,7 +1348,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let pf32 = match r.ReadPackedFixed32() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1389,7 +1359,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Assert(pf32[0] == 0x11223344u32)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1398,7 +1367,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let psf32 = match r.ReadPackedSFixed32() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1410,7 +1378,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Equal(psf32[0] as I64, -10)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1419,7 +1386,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let pf64 = match r.ReadPackedFixed64() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1431,7 +1397,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Assert(pf64[1] == 2u64)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1440,7 +1405,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let psf64 = match r.ReadPackedSFixed64() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1452,7 +1416,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	t.Equal(psf64[0], -9999999999)
 
 	_ = match r.ReadTag() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1461,7 +1424,6 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 	}
 
 	let penum = match r.ReadPackedEnum() {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1876,16 +1838,16 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	var emptyR = ProtoReader.FromRange(clampBytes, 1, 0, 10)
 	t.Assert(emptyR.IsEof(), "end < start must clamp to empty range")
 
-	// Length prefix: huge positive length (fits I63) > remaining -> UnexpectedEof;
-	// length with top bit set -> InvalidLength.
+	// Length prefix: huge positive length (fits I63) > remaining -> InvalidLength;
+	// length with top bit set -> InvalidLength as well.
 	let hugePosLen: List[U8] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8]
 	var hugeLenR = ProtoReader.New(hugePosLen)
 	match hugeLenR.ReadBytes() {
 		.Ok(_) => t.Fail("huge positive length must fail")
 		.Err(e) => t.Assert(match e {
-			.UnexpectedEof => true
+			.InvalidLength(_) => true
 			_ => false
-		}, "expected UnexpectedEof on length > remaining, got " + e.Message())
+		}, "expected InvalidLength on length > remaining, got " + e.Message())
 	}
 	let signBitLen: List[U8] = [0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x01u8]
 	var signLenR = ProtoReader.New(signBitLen)
@@ -1983,6 +1945,44 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	match GenerateFromProtoSourceDefault("ok.proto", "syntax = \"proto3\"; package demo; message A { int32 id = 1; } message B { .demo.A a = 1; demo.A b = 2; }") {
 		.Ok(_) => {}
 		.Err(e) => t.Fail("package-qualified local types should resolve: " + e.Format())
+	}
+
+	// PB-OPT-3 direct GenerateFile/TryGenerateFile: unresolved types produce explicit diagnostics.
+	let badFd = match ParseProto("syntax = \"proto3\"; import \"other.proto\"; message M { Other o = 1; }") {
+		.Ok(fd) => fd
+		.Err(e) => {
+			t.Fail("ParseProto failed: " + e.Format())
+			return
+		}
+	}
+	match TryGenerateFile(badFd, CodegenOptions{ protobufImport: ""; emitBanner: false }) {
+		.Ok(_) => t.Fail("TryGenerateFile must reject unresolved type")
+		.Err(e) => {
+			t.Assert(e.message.Contains("unresolved type 'Other'"), "TryGenerateFile diagnostic: " + e.message)
+			t.Assert(e.message.Contains("message 'M'"), "TryGenerateFile should name owner message: " + e.message)
+		}
+	}
+	let badMapFd = match ParseProto("syntax = \"proto3\"; message M { map<string, Missing> m = 1; }") {
+		.Ok(fd) => fd
+		.Err(e) => {
+			t.Fail("ParseProto failed: " + e.Format())
+			return
+		}
+	}
+	match TryGenerateFile(badMapFd, CodegenOptions{ protobufImport: ""; emitBanner: false }) {
+		.Ok(_) => t.Fail("TryGenerateFile must reject unresolved map value type")
+		.Err(e) => t.Assert(e.message.Contains("unresolved type 'Missing'"), "TryGenerateFile map diagnostic: " + e.message)
+	}
+	let goodFd = match ParseProto("syntax = \"proto3\"; message A { int32 id = 1; } message B { A a = 1; }") {
+		.Ok(fd) => fd
+		.Err(e) => {
+			t.Fail("ParseProto failed: " + e.Format())
+			return
+		}
+	}
+	match TryGenerateFile(goodFd, CodegenOptions{ protobufImport: ""; emitBanner: false }) {
+		.Ok(code) => t.Assert(code.Contains("pub struct B"), "TryGenerateFile valid code")
+		.Err(e) => t.Fail("TryGenerateFile valid descriptor failed: " + e.Format())
 	}
 
 	// PB-OPT-4: Bytes() returns an independent copy of the writer buffer.
