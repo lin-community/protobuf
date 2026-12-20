@@ -111,6 +111,7 @@ pub struct MessageDescriptor {
 	pub options: List[ProtoOption]
 	pub reservedNumbers: List[ReservedRange]
 	pub reservedNames: List[String]
+	pub extensionRanges: List[ReservedRange] = []
 	pub line: I64
 }
 
@@ -380,6 +381,7 @@ def Lexer {
 						}
 						sb.AppendByte((v & 0xFF) as U8)
 					}
+					b'?' => sb.AppendByte(b'?')
 					_ => {
 						if esc >= b'0' && esc <= b'7' {
 							var v = (esc - b'0') as I64
@@ -390,7 +392,7 @@ def Lexer {
 							}
 							sb.AppendByte((v & 0xFF) as U8)
 						} else {
-							sb.AppendByte(esc)
+							return .Err(self.ErrAt(startLine, startCol, "invalid escape sequence in string literal"))
 						}
 					}
 				}
@@ -428,7 +430,7 @@ def Lexer {
 		for self.pos < self.src.Len() && IsDigitByte(self.Peek()) {
 			_ = self.Advance()
 		}
-		if self.pos < self.src.Len() && self.Peek() == b'.' && IsDigitByte(self.PeekNext()) {
+		if self.pos < self.src.Len() && self.Peek() == b'.' {
 			isFloat = true
 			_ = self.Advance()
 			for self.pos < self.src.Len() && IsDigitByte(self.Peek()) {
@@ -632,7 +634,7 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 			let d = HexDigitValue(raw.ByteAt(i))
 			if d < 0 { return .Err("invalid hex integer: " + raw) }
 			let du = d as U64
-			if acc > (0xFFFFFFFFFFFFFFFFu64 - du) / 16u64 {
+			if acc > (0x8000000000000000u64 - du) / 16u64 {
 				return .Err("integer literal overflow: " + raw)
 			}
 			acc = acc * 16u64 + du
@@ -644,7 +646,7 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 			let b = raw.ByteAt(i)
 			if b < b'0' || b > b'7' { return .Err("invalid octal integer: " + raw) }
 			let digit = (b - b'0') as U64
-			if acc > (0xFFFFFFFFFFFFFFFFu64 - digit) / 8u64 {
+			if acc > (0x8000000000000000u64 - digit) / 8u64 {
 				return .Err("integer literal overflow: " + raw)
 			}
 			acc = acc * 8u64 + digit
@@ -859,7 +861,7 @@ def Parser {
 			.Plus => {
 				_ = self.Advance()
 				let next = self.Cur()
-				if next.kind == .IntLit || next.kind == .FloatLit {
+				if next.kind == .IntLit || next.kind == .FloatLit || next.kind == .Ident {
 					_ = self.Advance()
 					return .Ok(next.text)
 				}
@@ -980,18 +982,32 @@ def Parser {
 		.Ok(.())
 	}
 
-	fun ParseExtensionsStmt(var self) -> Unit ! ParseError {
+	fun ParseExtensionsStmt(var self, outRanges: List[ReservedRange]) -> Unit ! ParseError {
 		_ = try self.ExpectWord("extensions")
 		for {
-			_ = try self.ParseSignedInt32("extension range start")
+			let startTok = self.Cur()
+			let lo = try self.ParseSignedInt32("extension range start")
+			if lo < 1 as I32 || lo > MAX_FIELD_NUMBER {
+				return .Err(self.ErrAt(startTok, "extension range start out of valid range 1..536870911"))
+			}
+			var hi = lo
 			if self.IsIdentWord("to") {
 				_ = self.Advance()
 				if self.IsIdentWord("max") {
 					_ = self.Advance()
+					hi = MAX_FIELD_NUMBER
 				} else {
-					_ = try self.ParseSignedInt32("extension range end")
+					let endTok = self.Cur()
+					hi = try self.ParseSignedInt32("extension range end")
+					if hi < 1 as I32 || hi > MAX_FIELD_NUMBER {
+						return .Err(self.ErrAt(endTok, "extension range end out of valid range 1..536870911"))
+					}
+				}
+				if hi < lo {
+					return .Err(self.ErrAt(startTok, "extension range end must be >= start"))
 				}
 			}
+			outRanges.Push(ReservedRange{ start: lo; end: hi })
 			if self.Cur().kind == .Comma {
 				_ = self.Advance()
 			} else {
@@ -1196,6 +1212,7 @@ def Parser {
 		let options: List[ProtoOption] = []
 		let resRanges: List[ReservedRange] = []
 		let resNames: List[String] = []
+		let extRanges: List[ReservedRange] = []
 		let seenFieldNums: Set[I32] = []
 		let seenFieldNames: Set[String] = []
 
@@ -1265,7 +1282,7 @@ def Parser {
 				continue
 			}
 			if self.IsIdentWord("extensions") && self.PeekOffset(1).kind == .IntLit {
-				_ = try self.ParseExtensionsStmt()
+				_ = try self.ParseExtensionsStmt(extRanges)
 				continue
 			}
 			if self.IsIdentWord("option") && (self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals || self.PeekOffset(2).kind == .Dot) {
@@ -1319,6 +1336,7 @@ def Parser {
 			options: options
 			reservedNumbers: resRanges
 			reservedNames: resNames
+			extensionRanges: extRanges
 			line: start.line
 		})
 	}

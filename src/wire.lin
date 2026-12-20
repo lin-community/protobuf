@@ -173,7 +173,9 @@ pub fun DecodeTag(raw: U64) -> ProtoTag ! ProtoError {
 	if fnumU64 == 0u64 || fnumU64 > MAX_FIELD_NUMBER as U64 {
 		return .Err(.InvalidFieldNumber(fnumU64 as I32))
 	}
-	.Ok(ProtoTag{ fieldNumber: fnumU64 as I32; wireType: wt })
+	let fnum = fnumU64 as I32
+	try ValidateFieldNumber(fnum)
+	.Ok(ProtoTag{ fieldNumber: fnum; wireType: wt })
 }
 
 // ============================================================================
@@ -323,11 +325,7 @@ def ProtoWriter {
 	/// Returns a copy of the encoded bytes accumulated in this writer.
 
 	pub fun Bytes(self) -> List[U8] {
-		let out: List[U8] = []
-		for b in self.buf {
-			out.Push(b)
-		}
-		out
+		self.buf.Seq().ToList()
 	}
 
 	/// Appends an unsigned 64-bit integer as a base-128 varint (1 to 10 bytes).
@@ -775,6 +773,7 @@ pub struct ProtoReader {
 	end: I64
 	depth: I64
 	maxDepth: I64
+	lastTag: I32
 }
 
 def ProtoReader {
@@ -786,6 +785,7 @@ def ProtoReader {
 			end: data.Len()
 			depth: 0
 			maxDepth: DEFAULT_RECURSION_LIMIT
+			lastTag: 0 as I32
 		}
 	}
 
@@ -812,6 +812,7 @@ def ProtoReader {
 			end: e
 			depth: 0
 			maxDepth: if maxDepth > 0 { maxDepth } else { DEFAULT_RECURSION_LIMIT }
+			lastTag: 0 as I32
 		}
 	}
 
@@ -863,7 +864,9 @@ def ProtoReader {
 
 	pub fun ReadTag(var self) -> ProtoTag ! ProtoError {
 		let raw = try self.ReadVarint()
-		DecodeTag(raw)
+		let tag = try DecodeTag(raw)
+		self.lastTag = tag.fieldNumber
+		.Ok(tag)
 	}
 
 	/// Reads a signed 32-bit `int32` varint.
@@ -1026,6 +1029,7 @@ def ProtoReader {
 			end: finish
 			depth: self.depth + 1
 			maxDepth: self.maxDepth
+			lastTag: 0 as I32
 		})
 	}
 
@@ -1041,6 +1045,7 @@ def ProtoReader {
 			end: finish
 			depth: self.depth
 			maxDepth: self.maxDepth
+			lastTag: 0 as I32
 		})
 	}
 
@@ -1208,9 +1213,20 @@ def ProtoReader {
 	}
 
 	/// Skips the payload of an unknown field whose tag had wire type `wireType`.
-	/// For `StartGroup`, skips until any `EndGroup` tag (use `SkipFieldTagged` to validate the group field number).
+	/// When called after `ReadTag`, `StartGroup` verifies that the matching `EndGroup`
+	/// carries the same field number as the start tag.
 
 	pub fun SkipField(var self, wireType: WireType) -> Unit ! ProtoError {
+		self.SkipFieldNumbered(self.lastTag, wireType)
+	}
+
+	/// Skips an unknown field identified by `tag`, validating that `EndGroup` field numbers match `StartGroup`.
+
+	pub fun SkipFieldTagged(var self, tag: ProtoTag) -> Unit ! ProtoError {
+		self.SkipFieldNumbered(tag.fieldNumber, tag.wireType)
+	}
+
+	fun SkipFieldNumbered(var self, fieldNumber: I32, wireType: WireType) -> Unit ! ProtoError {
 		match wireType {
 			.Varint => {
 				_ = try self.ReadVarint()
@@ -1239,12 +1255,21 @@ def ProtoReader {
 						self.depth -= 1
 						return .Err(.UnexpectedEof)
 					}
-					let innerTag = try self.ReadTag()
+					let innerTag = match self.ReadTag() {
+						.Ok(t) => t
+						.Err(e) => {
+							self.depth -= 1
+							return .Err(e)
+						}
+					}
 					if innerTag.wireType == .EndGroup {
 						self.depth -= 1
+						if fieldNumber > 0 as I32 && innerTag.fieldNumber != fieldNumber {
+							return .Err(.Custom("protobuf: mismatched group end tag: expected field " + I64ToString(fieldNumber as I64) + ", got " + I64ToString(innerTag.fieldNumber as I64)))
+						}
 						return .Ok(.())
 					}
-					let skipRes = self.SkipFieldTagged(innerTag)
+					let skipRes = self.SkipFieldNumbered(innerTag.fieldNumber, innerTag.wireType)
 					if let .Err(e) = skipRes {
 						self.depth -= 1
 						return .Err(e)
@@ -1254,34 +1279,6 @@ def ProtoReader {
 			}
 			.EndGroup => .Err(.InvalidWireType(WIRE_END_GROUP as U64))
 		}
-	}
-
-	/// Skips an unknown field identified by `tag`, validating that `EndGroup` field numbers match `StartGroup`.
-
-	pub fun SkipFieldTagged(var self, tag: ProtoTag) -> Unit ! ProtoError {
-		if tag.wireType != .StartGroup { return self.SkipField(tag.wireType) }
-		if self.depth >= self.maxDepth { return .Err(.RecursionLimitExceeded) }
-		self.depth += 1
-		for {
-			if self.IsEof() {
-				self.depth -= 1
-				return .Err(.UnexpectedEof)
-			}
-			let innerTag = try self.ReadTag()
-			if innerTag.wireType == .EndGroup {
-				self.depth -= 1
-				if innerTag.fieldNumber != tag.fieldNumber {
-					return .Err(.Custom("protobuf: mismatched group end tag: expected field " + I64ToString(tag.fieldNumber as I64) + ", got " + I64ToString(innerTag.fieldNumber as I64)))
-				}
-				return .Ok(.())
-			}
-			let skipRes = self.SkipFieldTagged(innerTag)
-			if let .Err(e) = skipRes {
-				self.depth -= 1
-				return .Err(e)
-			}
-		}
-		.Ok(.())
 	}
 
 	/// Skips and captures the raw wire bytes (including re-encoded tag) of an unknown field for preservation.
