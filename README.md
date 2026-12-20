@@ -108,6 +108,25 @@ fun Example() -> pb.User ! protobuf.ProtoError {
 }
 ```
 
+## Benchmarks
+
+`src/protobuf_bench_test.lin` provides fixed-size `@Bench` benchmarks for wire encode/decode,
+packed repeated decoding, schema parsing, and code generation:
+
+```bash
+lin bench --samples 3
+```
+
+Sample run (`0.19.0-dev`, `aarch64-macos`, 1 KiB payload / 64 packed ints / sample `.proto`):
+
+| Benchmark | Median | Throughput |
+| :--- | ---: | ---: |
+| `BenchWireEncodeBytes1KB` | 110.3 µs | 8.9 MB/s |
+| `BenchWireDecodeBytes1KB` | 66.8 µs | 14.6 MB/s |
+| `BenchWirePackedInt32_1K` | 128.3 µs | 18.7 MB/s |
+| `BenchSchemaParseSampleProto` | 218.8 µs | 1.5 MB/s |
+| `BenchCodegenSampleProto` | 1.4 ms | 0.2 MB/s |
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).

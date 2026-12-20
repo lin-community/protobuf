@@ -1,0 +1,157 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchPayload(n: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < n {
+		out.Push((i * 31 + 7 & 0xFF) as U8)
+		i += 1
+	}
+	out
+}
+
+fun BenchIntList(n: I64) -> List[I32] {
+	let out: List[I32] = []
+	var i: I64 = 0
+	for i < n {
+		out.Push((i * 17 - 1000) as I32)
+		i += 1
+	}
+	out
+}
+
+fun BenchSampleProtoSource() -> String {
+	"""
+		syntax = "proto3";
+		package bench.v1;
+
+		enum Status {
+			STATUS_UNSPECIFIED = 0;
+			STATUS_ACTIVE = 1;
+			STATUS_DONE = 2;
+		}
+
+		message Item {
+			int64 id = 1;
+			string name = 2;
+			bytes payload = 3;
+			Status status = 4;
+		}
+
+		message Batch {
+			string label = 1;
+			repeated Item items = 2;
+			repeated int32 scores = 3;
+			map<string, int64> counters = 4;
+		}
+		"""
+}
+
+fun BenchDecodeWire(wire: List[U8]) -> I64 ! ProtoError {
+	var r = ProtoReader.New(wire)
+	var total: I64 = 0
+	for !r.IsEof() {
+		let tag = try r.ReadTag()
+		match tag.fieldNumber as I64 {
+			1 => {
+				let s = try r.ReadString()
+				total += s.Len()
+			}
+			2 => {
+				let bs = try r.ReadBytes()
+				total += bs.Len()
+			}
+			3 => {
+				let vals = try r.ReadPackedInt32()
+				total += vals.Len()
+			}
+			_ => {
+				try r.SkipFieldTagged(tag)
+			}
+		}
+	}
+	.Ok(total)
+}
+
+@Bench
+fun BenchWireEncodeBytes1KB(b: ^testing.Bench) {
+	let payload = BenchPayload(1024)
+	let nums = BenchIntList(64)
+	b.SetBytes(1024)
+	b.Iter(() => {
+		var w = ProtoWriter.New()
+		w.WriteStringField(1 as I32, "protobuf-benchmark-payload")
+		w.WriteBytesField(2 as I32, payload)
+		w.WritePackedInt32(3 as I32, nums)
+		b.Keep(w.Len())
+	})
+}
+
+@Bench
+fun BenchWireDecodeBytes1KB(b: ^testing.Bench) {
+	let payload = BenchPayload(1024)
+	let nums = BenchIntList(64)
+	var w = ProtoWriter.New()
+	w.WriteStringField(1 as I32, "protobuf-benchmark-payload")
+	w.WriteBytesField(2 as I32, payload)
+	w.WritePackedInt32(3 as I32, nums)
+	let wire = w.Bytes()
+	b.SetBytes(1024)
+	b.Iter(() => {
+		let total = match BenchDecodeWire(wire) {
+			.Ok(v) => v
+			.Err(_) => 0
+		}
+		b.Keep(total)
+	})
+}
+
+@Bench
+fun BenchWirePackedInt32_1K(b: ^testing.Bench) {
+	let nums = BenchIntList(1024)
+	var w = ProtoWriter.New()
+	w.WritePackedInt32(1 as I32, nums)
+	let wire = w.Bytes()
+	b.SetBytes(wire.Len())
+	b.Iter(() => {
+		var r = ProtoReader.New(wire)
+		_ = match r.ReadTag() {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+		let vals: List[I32] = match r.ReadPackedInt32() {
+			.Ok(v) => v
+			.Err(_) => []
+		}
+		b.Keep(vals.Len())
+	})
+}
+
+@Bench
+fun BenchSchemaParseSampleProto(b: ^testing.Bench) {
+	let src = BenchSampleProtoSource()
+	b.SetBytes(src.Len())
+	b.Iter(() => {
+		let fd = match ParseProtoNamed("bench.proto", src) {
+			.Ok(v) => v
+			.Err(_) => return
+		}
+		b.Keep(fd.messages.Len())
+	})
+}
+
+@Bench
+fun BenchCodegenSampleProto(b: ^testing.Bench) {
+	let src = BenchSampleProtoSource()
+	let opts = CodegenOptions.Default()
+	b.SetBytes(src.Len())
+	b.Iter(() => {
+		let code = match GenerateFromProtoSource("bench.proto", src, opts) {
+			.Ok(v) => v
+			.Err(_) => ""
+		}
+		b.Keep(code.Len())
+	})
+}

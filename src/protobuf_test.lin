@@ -1789,3 +1789,369 @@ fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
 	t.Equal(rcOk, 0, "single input with --out must succeed")
 	t.Assert(fs.Exists(proj + "/out.lin"), "output file should be written")
 }
+
+// ============================================================================
+// 4. P0 Hardening Edge Cases, PB-OPT Features, and Lexer/UTF-8 Regressions
+// ============================================================================
+
+@Test
+fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
+	// PB-1: SkipField called after ReadTag must also validate group end field numbers.
+	var badGroupW = ProtoWriter.New()
+	badGroupW.WriteTag(14 as I32, .StartGroup)
+	badGroupW.WriteInt32Field(15 as I32, 1 as I32)
+	badGroupW.WriteTag(99 as I32, .EndGroup)
+	var badGroupR = ProtoReader.New(badGroupW.Bytes())
+	let bgTag = match badGroupR.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	match badGroupR.SkipField(bgTag.wireType) {
+		.Ok(_) => t.Fail("SkipField after ReadTag must reject mismatched group end field number")
+		.Err(e) => t.Assert(e.Message().Contains("mismatched group end tag"), "SkipField group mismatch: " + e.Message())
+	}
+	var goodGroupW = ProtoWriter.New()
+	goodGroupW.WriteTag(14 as I32, .StartGroup)
+	goodGroupW.WriteStringField(15 as I32, "inner")
+	goodGroupW.WriteTag(14 as I32, .EndGroup)
+	var goodGroupR = ProtoReader.New(goodGroupW.Bytes())
+	let ggTag = match goodGroupR.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	if let .Err(e) = goodGroupR.SkipField(ggTag.wireType) {
+		t.Fail("SkipField with matching group end failed: " + e.Message())
+	}
+	t.Assert(goodGroupR.IsEof(), "matching group must consume to EOF")
+
+	// PB-2: DecodeTag rejects reserved 19000..19999 field numbers as well as 0 / >MAX.
+	match DecodeTag(19000 as U64 << 3u64) {
+		.Ok(_) => t.Fail("DecodeTag(19000) must reject reserved range")
+		.Err(e) => t.Assert(e.Message().Contains("19000..19999"), "DecodeTag reserved error: " + e.Message())
+	}
+	match DecodeTag(MAX_FIELD_NUMBER as U64 << 3u64) {
+		.Ok(tag) => {
+			t.Equal(tag.fieldNumber, MAX_FIELD_NUMBER)
+			t.Assert(tag.wireType == .Varint)
+		}
+		.Err(e) => t.Fail("DecodeTag(MAX_FIELD_NUMBER) failed: " + e.Message())
+	}
+	match DecodeTag(MAX_FIELD_NUMBER as U64 + 1u64 << 3u64) {
+		.Ok(_) => t.Fail("DecodeTag(MAX_FIELD_NUMBER+1) must fail")
+		.Err(e) => t.Assert(match e {
+			.InvalidFieldNumber(_) => true
+			_ => false
+		})
+	}
+
+	// PB-4: FromRange clamps negative start / end beyond length.
+	var clampW = ProtoWriter.New()
+	clampW.WriteInt32Field(1 as I32, 150 as I32)
+	let clampBytes = clampW.Bytes()
+	var clampR = ProtoReader.FromRange(clampBytes, -10, 9999, 0)
+	t.Equal(clampR.Position(), 0)
+	t.Equal(clampR.Remaining(), clampBytes.Len())
+	let clampTag = match clampR.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(clampTag.fieldNumber as I64, 1)
+	let clampVal = match clampR.ReadInt32() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(clampVal as I64, 150)
+	var emptyR = ProtoReader.FromRange(clampBytes, 1, 0, 10)
+	t.Assert(emptyR.IsEof(), "end < start must clamp to empty range")
+
+	// Length prefix: huge positive length (fits I63) > remaining -> UnexpectedEof;
+	// length with top bit set -> InvalidLength.
+	let hugePosLen: List[U8] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8]
+	var hugeLenR = ProtoReader.New(hugePosLen)
+	match hugeLenR.ReadBytes() {
+		.Ok(_) => t.Fail("huge positive length must fail")
+		.Err(e) => t.Assert(match e {
+			.UnexpectedEof => true
+			_ => false
+		}, "expected UnexpectedEof on length > remaining, got " + e.Message())
+	}
+	let signBitLen: List[U8] = [0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x01u8]
+	var signLenR = ProtoReader.New(signBitLen)
+	match signLenR.ReadBytes() {
+		.Ok(_) => t.Fail("sign-bit length must fail")
+		.Err(e) => t.Assert(match e {
+			.InvalidLength(_) => true
+			_ => false
+		}, "expected InvalidLength, got " + e.Message())
+	}
+
+	// PB-5 / lexer: 0x8000000000000001 and octal 2^63+1 overflow; negative min/max boundaries.
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0x8000000000000001; }") {
+		.Ok(_) => t.Fail("hex 2^63+1 must overflow")
+		.Err(e) => t.Assert(e.message.Contains("overflow"), "hex overflow error: " + e.message)
+	}
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 01000000000000000000001; }") {
+		.Ok(_) => t.Fail("octal 2^63+1 must overflow")
+		.Err(e) => t.Assert(e.message.Contains("overflow"), "octal overflow error: " + e.message)
+	}
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0x1fffffff; int32 y = 03777777776; }") {
+		.Ok(fd) => t.Equal(fd.messages[0].fields.Len(), 2)
+		.Err(e) => t.Fail("valid 32-bit hex/octal defaults failed: " + e.message)
+	}
+
+	// PB-6: oneof normal, dotted, and parenthesized custom options.
+	let oneofOptSrc = "syntax = \"proto2\"; message M { oneof choice { option deprecated = true; option foo.bar = 1; option (custom.ext).tag = \"x\"; string s = 1; } }"
+	match ParseProto(oneofOptSrc) {
+		.Ok(fd) => {
+			t.Equal(fd.messages[0].oneofs[0].options.Len(), 3)
+			t.Equal(fd.messages[0].oneofs[0].options[1].name, "foo.bar")
+			t.Equal(fd.messages[0].oneofs[0].options[2].name, "(custom.ext).tag")
+			t.Equal(fd.messages[0].oneofs[0].fields.Len(), 1)
+		}
+		.Err(e) => t.Fail("oneof options failed: " + e.message)
+	}
+
+	// PB-OPT-5: `1.`, `+inf`, `-inf`, `nan`, exponent, and known `\?` escapes parse.
+	let defaultsSrc = "syntax = \"proto2\"; message D { optional float r = 1 [default = 1.]; optional float pi = 2 [default = +inf]; optional double ni = 3 [default = -inf]; optional double n = 4 [default = nan]; optional double e = 5 [default = 1.e3]; optional string q = 6 [default = \"a\\?b\"]; }"
+	match ParseProto(defaultsSrc) {
+		.Ok(fd) => {
+			let fields = fd.messages[0].fields
+			t.Equal(fields[0].defaultValue, "1.")
+			t.Equal(fields[1].defaultValue, "inf")
+			t.Equal(fields[2].defaultValue, "-inf")
+			t.Equal(fields[3].defaultValue, "nan")
+			t.Equal(fields[4].defaultValue, "1.e3")
+			t.Equal(fields[5].defaultValue, "a?b")
+		}
+		.Err(e) => t.Fail("proto2 numeric/escape defaults failed: " + e.message)
+	}
+	match ParseProto("syntax = \"proto2\"; message M { optional string s = 1 [default = \"\\q\"]; }") {
+		.Ok(_) => t.Fail("unknown string escape must fail")
+		.Err(e) => t.Assert(e.message.Contains("invalid escape sequence"), "unknown escape error: " + e.message)
+	}
+
+	// PB-OPT-4: extension ranges are preserved in MessageDescriptor.
+	let extSrc = "syntax = \"proto2\"; message M { extensions 100 to 199, 1000 to max; }"
+	match ParseProto(extSrc) {
+		.Ok(fd) => {
+			let ranges = fd.messages[0].extensionRanges
+			t.Equal(ranges.Len(), 2)
+			t.Equal(ranges[0].start as I64, 100)
+			t.Equal(ranges[0].end as I64, 199)
+			t.Equal(ranges[1].start as I64, 1000)
+			t.Equal(ranges[1].end as I64, MAX_FIELD_NUMBER as I64)
+		}
+		.Err(e) => t.Fail("extension ranges parse failed: " + e.message)
+	}
+	match ParseProto("syntax = \"proto2\"; message M { extensions 200 to 100; }") {
+		.Ok(_) => t.Fail("reversed extension range must fail")
+		.Err(e) => t.Assert(e.message.Contains("extension range end must be >= start"), "ext range error: " + e.message)
+	}
+
+	// PB-OPT-1/4: generated map encoder reuses one ProtoWriter with Reset; scalar table covers all types.
+	let mapGenSrc = "syntax = \"proto3\"; message MapMsg { map<string, int32> kv = 1; }"
+	match GenerateFromProtoSourceDefault("map.proto", mapGenSrc) {
+		.Ok(code) => {
+			t.Assert(code.Contains("var __ew = protobuf.ProtoWriter.New()"), "map writer should be allocated outside loops")
+			t.Assert(code.Contains("__ew.Reset()"), "map writer should be reset per entry")
+			t.Assert(code.Contains("w.WriteMessageField(1 as I32, __ew.Bytes())"), "map entry should use shared writer")
+		}
+		.Err(e) => t.Fail("map codegen failed: " + e.Format())
+	}
+
+	// PB-OPT-3: unresolved external/imported field types are explicit diagnostics, not broken generated code.
+	match GenerateFromProtoSourceDefault("imp.proto", "syntax = \"proto3\"; import \"other.proto\"; message M { Other o = 1; }") {
+		.Ok(_) => t.Fail("unresolved external type must fail codegen")
+		.Err(e) => t.Assert(e.message.Contains("unresolved type 'Other'"), "unresolved type error: " + e.message)
+	}
+	match GenerateFromProtoSourceDefault("imp_map.proto", "syntax = \"proto3\"; import \"other.proto\"; message M { map<string, Missing> m = 1; }") {
+		.Ok(_) => t.Fail("unresolved map value type must fail codegen")
+		.Err(e) => t.Assert(e.message.Contains("unresolved type 'Missing'"), "unresolved map type error: " + e.message)
+	}
+	match GenerateFromProtoSourceDefault("ok.proto", "syntax = \"proto3\"; package demo; message A { int32 id = 1; } message B { .demo.A a = 1; demo.A b = 2; }") {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("package-qualified local types should resolve: " + e.Format())
+	}
+
+	// PB-OPT-4: Bytes() returns an independent copy of the writer buffer.
+	var copyW = ProtoWriter.New()
+	copyW.WriteInt32Field(1 as I32, 5 as I32)
+	let copied = copyW.Bytes()
+	copied.Push(0xFFu8)
+	t.Equal(copyW.Bytes().Len(), 2)
+	t.Equal(copied.Len(), 3)
+
+	// PB-OPT-5: UTF-8 validation rejects overlong/truncated/5-byte/surrogate/out-of-range sequences.
+	let badUtf8Cases: List[List[U8]] = [[0x02u8, 0xC0u8, 0x80u8], [0x03u8, 0xE0u8, 0x80u8, 0x80u8], [0x04u8, 0xF0u8, 0x80u8, 0x80u8, 0x80u8], [0x03u8, 0xF0u8, 0x90u8, 0x80u8], [0x04u8, 0xF8u8, 0x88u8, 0x80u8, 0x80u8, 0x80u8], [0x04u8, 0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0x03u8, 0xEDu8, 0xA0u8, 0x80u8], [0x02u8, 0xC2u8, 0x41u8]]
+	for bytes in badUtf8Cases {
+		var ur = ProtoReader.New(bytes)
+		match ur.ReadString() {
+			.Ok(_) => t.Fail("malformed UTF-8 must be rejected: " + HexBytes(bytes))
+			.Err(e) => t.Assert(match e {
+				.InvalidUtf8 => true
+				_ => false
+			}, "expected InvalidUtf8, got " + e.Message())
+		}
+	}
+	// Valid 4-byte UTF-8 emoji U+1F600 (F0 9F 98 80) and 3-byte U+20AC (E2 82 AC).
+	let validEmoji: List[U8] = [0x04u8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8]
+	var emojiR = ProtoReader.New(validEmoji)
+	match emojiR.ReadString() {
+		.Ok(s) => t.Equal(s.Len(), 4)
+		.Err(e) => t.Fail("valid 4-byte UTF-8 rejected: " + e.Message())
+	}
+	let validEuro: List[U8] = [0x03u8, 0xE2u8, 0x82u8, 0xACu8]
+	var euroR = ProtoReader.New(validEuro)
+	match euroR.ReadString() {
+		.Ok(s) => t.Equal(s.Len(), 3)
+		.Err(e) => t.Fail("valid 3-byte UTF-8 rejected: " + e.Message())
+	}
+}
+
+@Test
+fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
+	let linBin = FindLocalLinBinary()
+	let pbDir = FindLocalProtobufDir()
+	if linBin == "" || pbDir == "" {
+		t.Skip("local lin binary or protobuf dir not found")
+		return
+	}
+	let protoSrc = """
+		syntax = "proto2";
+		enum Color { RED = 0; GREEN = 1; }
+		message Defaults {
+			optional int32 count = 1 [default = 42];
+			optional int64 big = 2 [default = -9001];
+			optional uint32 u = 3 [default = 7];
+			optional uint64 ul = 4 [default = 8];
+			optional string label = 5 [default = "untitled"];
+			optional bool flag = 6 [default = true];
+			optional float ratio = 7 [default = 1.];
+			optional double d = 8 [default = 2.5];
+			optional bytes raw = 9 [default = "ab"];
+			optional Color color = 10 [default = GREEN];
+			optional float pos_inf = 11 [default = +inf];
+			optional double neg_inf = 12 [default = -inf];
+			optional double exp_val = 13 [default = 1e3];
+		}
+		"""
+	let generated = match GenerateFromProtoSourceDefault("defaults.proto", protoSrc) {
+		.Ok(code) => code
+		.Err(e) => {
+			t.Fail("defaults codegen failed: " + e.Format())
+			return
+		}
+	}
+	let tmp = t.TempDir().Replace("\\", "/")
+	let proj = tmp + "/pb_defaults_app"
+	let srcDir = proj + "/src"
+	t.Assert(fs.EnsureDir(srcDir).Ok() != .None)
+	if tmp.StartsWith("/") || tmp.Contains(":") { return }
+	let relPbDir = RelPathFromDir(proj, pbDir)
+	let tomlSrc = """
+		[package]
+		name = "pb_defaults_app"
+		version = "0.1.0"
+		entry = "src"
+
+		[dependencies]
+		protobuf = { path = "
+		""" + relPbDir + "\" }\n"
+	let testSrc = """
+		@file:When(BuildTarget.IS_TEST)
+
+		import protobuf
+		import std.testing
+
+		@Test
+		fun TestProto2DefaultsAtRuntime(t: ^testing.Test) {
+			let m = Defaults.New()
+			match m.count {
+				.Some(v) => t.Equal(v as I64, 42)
+				.None => t.Fail("count default missing")
+			}
+			match m.big {
+				.Some(v) => t.Equal(v, -9001)
+				.None => t.Fail("big default missing")
+			}
+			match m.u {
+				.Some(v) => t.Assert(v == 7u32)
+				.None => t.Fail("u default missing")
+			}
+			match m.ul {
+				.Some(v) => t.Assert(v == 8u64)
+				.None => t.Fail("ul default missing")
+			}
+			match m.label {
+				.Some(v) => t.Equal(v, "untitled")
+				.None => t.Fail("label default missing")
+			}
+			match m.flag {
+				.Some(v) => t.Assert(v)
+				.None => t.Fail("flag default missing")
+			}
+			match m.ratio {
+				.Some(v) => t.Assert(protobuf.F32ToBits(v) == 0x3F800000u32)
+				.None => t.Fail("ratio default missing")
+			}
+			match m.d {
+				.Some(v) => t.Assert(v == 2.5)
+				.None => t.Fail("d default missing")
+			}
+			match m.raw {
+				.Some(v) => {
+					t.Equal(v.Len(), 2)
+					t.Assert(v[0] == 97u8 && v[1] == 98u8)
+				}
+				.None => t.Fail("raw default missing")
+			}
+			match m.color {
+				.Some(v) => t.Assert(v == .Green)
+				.None => t.Fail("color default missing")
+			}
+			match m.posInf {
+				.Some(v) => t.Assert(protobuf.F32ToBits(v) == 0x7F800000u32)
+				.None => t.Fail("posInf default missing")
+			}
+			match m.negInf {
+				.Some(v) => t.Assert(protobuf.F64ToBits(v) == 0xFFF0000000000000u64)
+				.None => t.Fail("negInf default missing")
+			}
+			match m.expVal {
+				.Some(v) => t.Assert(v == 1000.0)
+				.None => t.Fail("expVal default missing")
+			}
+			let wire = m.EncodeProto()
+			let dec = match Defaults.DecodeProto(wire) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail(e.Message())
+					return
+				}
+			}
+			match dec.count {
+				.Some(v) => t.Equal(v as I64, 42)
+				.None => t.Fail("decoded count default missing")
+			}
+		}
+		"""
+	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None)
+	t.Assert(fs.WriteText(srcDir + "/defaults.pb.gen.lin", generated).Ok() != .None)
+	t.Assert(fs.WriteText(srcDir + "/defaults_test.lin", testSrc).Ok() != .None)
+	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + proj + "'")
+	t.Equal(checkRc, 0, "generated proto2 defaults must pass lin check --deny-warnings")
+	let testRc = os.RunCmd("'" + linBin + "' test '" + proj + "' --no-cache")
+	t.Equal(testRc, 0, "generated proto2 defaults must pass runtime test")
+}
