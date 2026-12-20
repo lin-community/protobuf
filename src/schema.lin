@@ -631,7 +631,11 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 		for i < raw.Len() {
 			let d = HexDigitValue(raw.ByteAt(i))
 			if d < 0 { return .Err("invalid hex integer: " + raw) }
-			acc = acc * 16u64 + d as U64
+			let du = d as U64
+			if acc > (0xFFFFFFFFFFFFFFFFu64 - du) / 16u64 {
+				return .Err("integer literal overflow: " + raw)
+			}
+			acc = acc * 16u64 + du
 			i += 1
 		}
 	} else if raw.Len() >= 2 && raw.ByteAt(0) == b'0' {
@@ -639,7 +643,11 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 		for i < raw.Len() {
 			let b = raw.ByteAt(i)
 			if b < b'0' || b > b'7' { return .Err("invalid octal integer: " + raw) }
-			acc = acc * 8u64 + (b - b'0') as U64
+			let digit = (b - b'0') as U64
+			if acc > (0xFFFFFFFFFFFFFFFFu64 - digit) / 8u64 {
+				return .Err("integer literal overflow: " + raw)
+			}
+			acc = acc * 8u64 + digit
 			i += 1
 		}
 	} else {
@@ -1147,11 +1155,7 @@ def Parser {
 				_ = self.Advance()
 				continue
 			}
-			if self.IsIdentWord("option") && self.PeekOffset(1).kind != .Ident && self.PeekOffset(1).kind != .Equals {
-				options.Push(try self.ParseOptionStmt())
-				continue
-			}
-			if self.IsIdentWord("option") && self.PeekOffset(2).kind == .Equals {
+			if self.IsIdentWord("option") && (self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals || self.PeekOffset(2).kind == .Dot) {
 				options.Push(try self.ParseOptionStmt())
 				continue
 			}

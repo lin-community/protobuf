@@ -262,6 +262,7 @@ struct GenContext {
 	pbPrefix: String
 	enumLinNames: Map[String, String]
 	enumDefaultVariants: Map[String, String]
+	enumValueVariants: Map[String, String]
 	msgLinNames: Map[String, String]
 	msgDeps: Map[String, List[String]]
 	w: CodeBuf
@@ -277,6 +278,7 @@ def GenContext {
 			pbPrefix: pbPrefix
 			enumLinNames: [:]
 			enumDefaultVariants: [:]
+			enumValueVariants: [:]
 			msgLinNames: [:]
 			msgDeps: [:]
 			w: CodeBuf.New()
@@ -292,6 +294,9 @@ def GenContext {
 		let defVar = if en.values.Len() > 0 { ToPascalCase(en.values[0].name) } else { "Unspecified" }
 		self.enumLinNames.Set(fullProto, linName)
 		self.enumDefaultVariants.Set(fullProto, defVar)
+		for v in en.values {
+			self.enumValueVariants.Set(fullProto + "." + v.name, ToPascalCase(v.name))
+		}
 	}
 
 	fun RegisterMessage(var self, protoPrefix: String, linPrefix: String, msg: MessageDescriptor) {
@@ -555,6 +560,97 @@ def GenContext {
 		self.w.Line("}")
 	}
 
+	fun HasDefaultOption(self, f: FieldDescriptor) -> Bool {
+		_ = self
+		for opt in f.options {
+			if opt.name == "default" { return true }
+		}
+		false
+	}
+
+	fun LinStringLiteral(self, s: String) -> String {
+		let sb = StringBuilder.New()
+		sb.AppendByte(b'"')
+		var i = 0
+		for i < s.Len() {
+			let b = s.ByteAt(i)
+			if b == b'"' {
+				sb.Append("\\\"")
+			} else if b == b'\\' {
+				sb.Append("\\\\")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if b < 0x20 as U8 {
+				sb.Append("\\u{")
+				let n = b as I64
+				let hex = "0123456789abcdef"
+				sb.AppendByte(hex.ByteAt(n >> 4 & 15))
+				sb.AppendByte(hex.ByteAt(n & 15))
+				sb.AppendByte(b'}')
+			} else {
+				sb.AppendByte(b)
+			}
+			i += 1
+		}
+		sb.AppendByte(b'"')
+		sb.Build()
+	}
+
+	fun BytesLiteralExpr(self, s: String) -> String {
+		_ = self
+		if s.Len() == 0 { return "[]" }
+		let sb = StringBuilder.New()
+		sb.AppendByte(b'[')
+		var i = 0
+		for i < s.Len() {
+			if i > 0 {
+				sb.Append(", ")
+			}
+			sb.AppendI64(s.ByteAt(i) as I64)
+			sb.Append(" as U8")
+			i += 1
+		}
+		sb.AppendByte(b']')
+		sb.Build()
+	}
+
+	fun NumericDefaultExpr(self, protoType: String, raw: String) -> String {
+		_ = self
+		let low = raw.ToLower()
+		if low == "inf" || low == "infinity" || low == "+inf" || low == "+infinity" {
+			return if protoType == "float" { "(1.0 / 0.0) as F32" } else { "1.0 / 0.0" }
+		}
+		if low == "-inf" || low == "-infinity" {
+			return if protoType == "float" { "(-1.0 / 0.0) as F32" } else { "-1.0 / 0.0" }
+		}
+		if low == "nan" {
+			return if protoType == "float" { "(0.0 / 0.0) as F32" } else { "0.0 / 0.0" }
+		}
+		match protoType {
+			"int32" | "sint32" | "sfixed32" => raw + " as I32"
+			"int64" | "sint64" | "sfixed64" => raw
+			"uint32" | "fixed32" => raw + "u32"
+			"uint64" | "fixed64" => raw + "u64"
+			"float" => if raw.Contains(".") || raw.Contains("e") || raw.Contains("E") { raw + " as F32" } else { raw + ".0 as F32" }
+			"double" => if raw.Contains(".") || raw.Contains("e") || raw.Contains("E") { raw } else { raw + ".0" }
+			_ => raw
+		}
+	}
+
+	fun ScalarDefaultWithOption(self, f: FieldDescriptor, protoType: String) -> String {
+		if !self.HasDefaultOption(f) { return ScalarDefaultExpr(protoType) }
+		if protoType == "string" { return self.LinStringLiteral(f.defaultValue) }
+		if protoType == "bytes" { return self.BytesLiteralExpr(f.defaultValue) }
+		if protoType == "bool" {
+			return if f.defaultValue == "true" { "true" } else { "false" }
+		}
+		self.NumericDefaultExpr(protoType, f.defaultValue)
+	}
+
 	fun FieldLinTypeAndDefault(self, ownerLin: String, scope: List[String], f: FieldDescriptor) -> struct(String, String) {
 		if f.isMap {
 			let kt = ScalarLinType(f.mapKeyType)
@@ -569,9 +665,24 @@ def GenContext {
 			}
 			return .("?" + rt.linName, ".None")
 		}
-		if f.label == .Optional { return .("?" + rt.linName, ".None") }
-		if rt.kind == .Enum { return .(rt.linName, "." + rt.enumDefaultVariant) }
-		.(rt.linName, ScalarDefaultExpr(f.typeName))
+		if f.label == .Optional {
+			if self.HasDefaultOption(f) {
+				if rt.kind == .Enum {
+					let variant = self.enumValueVariants.GetOr(rt.protoType + "." + f.defaultValue, rt.enumDefaultVariant)
+					return .("?" + rt.linName, ".Some(." + variant + ")")
+				}
+				return .("?" + rt.linName, ".Some(" + self.ScalarDefaultWithOption(f, f.typeName) + ")")
+			}
+			return .("?" + rt.linName, ".None")
+		}
+		if rt.kind == .Enum {
+			if self.HasDefaultOption(f) {
+				let variant = self.enumValueVariants.GetOr(rt.protoType + "." + f.defaultValue, rt.enumDefaultVariant)
+				return .(rt.linName, "." + variant)
+			}
+			return .(rt.linName, "." + rt.enumDefaultVariant)
+		}
+		.(rt.linName, self.ScalarDefaultWithOption(f, f.typeName))
 	}
 
 	fun ShouldPackField(self, f: FieldDescriptor, rt: ResolvedType) -> Bool {
@@ -845,7 +956,7 @@ def GenContext {
 			self.w.Line("}")
 			self.w.Line("_ => {")
 			self.w.Indent()
-			self.w.Line("_ = try __er.SkipField(__et.wireType)")
+			self.w.Line("_ = try __er.SkipFieldTagged(__et)")
 			self.w.Dedent()
 			self.w.Line("}")
 			self.w.Dedent()
@@ -1169,7 +1280,7 @@ def GenContext {
 		self.w.Indent()
 		self.w.Line("let tag = try r.ReadTag()")
 		if totalMembers == 0 {
-			self.w.Line("_ = try r.SkipField(tag.wireType)")
+			self.w.Line("_ = try r.SkipFieldTagged(tag)")
 		} else {
 			self.w.Line("match tag.fieldNumber as I64 {")
 			self.w.Indent()
@@ -1181,7 +1292,7 @@ def GenContext {
 			}
 			self.w.Line("_ => {")
 			self.w.Indent()
-			self.w.Line("_ = try r.SkipField(tag.wireType)")
+			self.w.Line("_ = try r.SkipFieldTagged(tag)")
 			self.w.Dedent()
 			self.w.Line("}")
 			self.w.Dedent()
@@ -1589,6 +1700,9 @@ pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 		} else if a == "--stdout" {
 			toStdout = true
 			i += 1
+		} else if a == "--in" || a == "-i" || a == "--out-dir" || a == "--out" || a == "-o" || a == "--import" {
+			os.WriteStderr("protobuf: missing value for option " + a + "\n")
+			return 1
 		} else if a.EndsWith(".proto") {
 			cliInputs.Push(a)
 			i += 1
@@ -1601,12 +1715,23 @@ pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 		inp.inputs = cliInputs
 	}
 
+	if singleOutFile.Len() > 0 && inp.inputs.Len() > 1 {
+		os.WriteStderr("protobuf: --out requires exactly one input .proto file; use --out-dir for multiple inputs\n")
+		return 1
+	}
+
 	if toStdout || singleOutFile.Len() > 0 && inp.inputs.Len() == 1 {
-		if inp.inputs.Len() == 0 { return 1 }
+		if inp.inputs.Len() == 0 {
+			os.WriteStderr("protobuf: no input .proto file specified\n")
+			return 1
+		}
 		let p = inp.inputs[0]
 		let src = match fs.ReadText(p) {
 			.Ok(t) => t
-			.Err(_) => return 1
+			.Err(e) => {
+				os.WriteStderr("protobuf: failed to read input '" + p + "': " + e.ToString() + "\n")
+				return 1
+			}
 		}
 		match GenerateFromProtoSource(p, src, opts) {
 			.Ok(code) => {
@@ -1614,12 +1739,19 @@ pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 					os.WriteStdout(code)
 					return 0
 				}
-				if let .Ok(_) = fs.WriteText(singleOutFile, code) {
-					return 0
+				match fs.WriteText(singleOutFile, code) {
+					.Ok(_) => return 0
+					.Err(e) => {
+						os.WriteStderr("protobuf: failed to write output '" + singleOutFile + "': " + e.ToString() + "\n")
+						return 1
+					}
 				}
+			}
+			.Err(err) => {
+				let loc = if err.file.Len() > 0 { err.file } else { p }
+				os.WriteStderr(loc + ":" + I64ToString(err.line) + ": " + err.message + "\n")
 				return 1
 			}
-			.Err(_) => return 1
 		}
 	}
 

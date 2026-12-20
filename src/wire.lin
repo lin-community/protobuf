@@ -134,8 +134,30 @@ pub struct ProtoTag {
 }
 
 /// Encodes `(fieldNum, wireType)` into a protobuf field tag varint value.
+/// Panics if `fieldNum` is not a valid protobuf field number; use `TryTag` for error handling.
 pub fun Tag(fieldNum: I32, wireType: WireType) -> U64 {
+	match ValidateFieldNumber(fieldNum) {
+		.Ok(_) => {}
+		.Err(e) => panic e.Message()
+	}
 	fieldNum as U64 << 3u64 | wireType.ToU32() as U64
+}
+
+/// Validates a protobuf field number (1..536870911, excluding reserved 19000..19999).
+pub fun ValidateFieldNumber(fieldNum: I32) -> Unit ! ProtoError {
+	if fieldNum <= 0 as I32 || fieldNum > MAX_FIELD_NUMBER {
+		return .Err(.InvalidFieldNumber(fieldNum))
+	}
+	if fieldNum >= RESERVED_RANGE_START && fieldNum <= RESERVED_RANGE_END {
+		return .Err(.Custom("protobuf: field number " + I64ToString(fieldNum as I64) + " is in reserved range 19000..19999"))
+	}
+	.Ok(.())
+}
+
+/// Validates `fieldNum` and encodes `(fieldNum, wireType)` into a protobuf field tag varint value.
+pub fun TryTag(fieldNum: I32, wireType: WireType) -> U64 ! ProtoError {
+	try ValidateFieldNumber(fieldNum)
+	.Ok(fieldNum as U64 << 3u64 | wireType.ToU32() as U64)
 }
 
 /// Alias for `Tag(fieldNum, wireType)`.
@@ -408,9 +430,18 @@ def ProtoWriter {
 	}
 
 	/// Appends a protobuf field tag `(fieldNum << 3) | wireType`.
+	/// Panics if `fieldNum` is invalid; use `TryWriteTag` for error handling.
 
 	pub fun WriteTag(var self, fieldNum: I32, wireType: WireType) {
 		self.WriteVarint(Tag(fieldNum, wireType))
+	}
+
+	/// Validates `fieldNum` and appends a protobuf field tag.
+
+	pub fun TryWriteTag(var self, fieldNum: I32, wireType: WireType) -> Unit ! ProtoError {
+		let raw = try TryTag(fieldNum, wireType)
+		self.WriteVarint(raw)
+		.Ok(.())
 	}
 
 	/// Appends raw bytes without a length prefix.
@@ -802,10 +833,10 @@ def ProtoReader {
 		self.pos
 	}
 
-	/// Sets the maximum submessage / group nesting depth.
+	/// Sets the maximum submessage / group nesting depth (values <= 0 reset to `DEFAULT_RECURSION_LIMIT`).
 
 	pub fun SetMaxDepth(var self, limit: I64) {
-		self.maxDepth = limit
+		self.maxDepth = if limit > 0 { limit } else { DEFAULT_RECURSION_LIMIT }
 	}
 
 	/// Reads a base-128 unsigned 64-bit varint with strict 10-byte limit and overflow detection.
@@ -980,7 +1011,8 @@ def ProtoReader {
 		.Ok(sb.Build())
 	}
 
-	/// Reads a length-delimited submessage or packed payload as a zero-copy bounded child `ProtoReader`.
+	/// Reads a length-delimited submessage payload as a zero-copy bounded child `ProtoReader`
+	/// (consumes one recursion depth level).
 
 	pub fun ReadSubReader(var self) -> ProtoReader ! ProtoError {
 		if self.depth >= self.maxDepth { return .Err(.RecursionLimitExceeded) }
@@ -997,12 +1029,27 @@ def ProtoReader {
 		})
 	}
 
+	/// Reads a length-delimited packed payload as a bounded cursor without consuming recursion depth.
+	fun ReadPackedReader(var self) -> ProtoReader ! ProtoError {
+		let len = try self.ReadLengthPrefix()
+		let start = self.pos
+		let finish = start + len
+		self.pos = finish
+		.Ok(ProtoReader{
+			data: self.data
+			pos: start
+			end: finish
+			depth: self.depth
+			maxDepth: self.maxDepth
+		})
+	}
+
 	// --- Packed Repeated Field Readers ---
 
 	/// Reads a length-delimited packed sequence of unsigned 64-bit varints.
 
 	pub fun ReadPackedVarint(var self) -> List[U64] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[U64] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadVarint())
@@ -1013,7 +1060,7 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `int32` values.
 
 	pub fun ReadPackedInt32(var self) -> List[I32] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[I32] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadInt32())
@@ -1024,7 +1071,7 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `int64` values.
 
 	pub fun ReadPackedInt64(var self) -> List[I64] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[I64] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadInt64())
@@ -1035,7 +1082,7 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `uint32` values.
 
 	pub fun ReadPackedUInt32(var self) -> List[U32] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[U32] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadUInt32())
@@ -1052,7 +1099,7 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `sint32` values.
 
 	pub fun ReadPackedSInt32(var self) -> List[I32] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[I32] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSInt32())
@@ -1063,7 +1110,7 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `sint64` values.
 
 	pub fun ReadPackedSInt64(var self) -> List[I64] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[I64] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSInt64())
@@ -1074,7 +1121,7 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `bool` values.
 
 	pub fun ReadPackedBool(var self) -> List[Bool] ! ProtoError {
-		var sub = try self.ReadSubReader()
+		var sub = try self.ReadPackedReader()
 		let out: List[Bool] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadBool())
@@ -1085,8 +1132,8 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `fixed32` values.
 
 	pub fun ReadPackedFixed32(var self) -> List[U32] ! ProtoError {
-		var sub = try self.ReadSubReader()
-		if sub.Remaining() % 4 != 0 { return .Err(.UnexpectedEof) }
+		var sub = try self.ReadPackedReader()
+		if sub.Remaining() % 4 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
 		let out: List[U32] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadFixed32())
@@ -1097,8 +1144,8 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `sfixed32` values.
 
 	pub fun ReadPackedSFixed32(var self) -> List[I32] ! ProtoError {
-		var sub = try self.ReadSubReader()
-		if sub.Remaining() % 4 != 0 { return .Err(.UnexpectedEof) }
+		var sub = try self.ReadPackedReader()
+		if sub.Remaining() % 4 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
 		let out: List[I32] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSFixed32())
@@ -1109,8 +1156,8 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `fixed64` values.
 
 	pub fun ReadPackedFixed64(var self) -> List[U64] ! ProtoError {
-		var sub = try self.ReadSubReader()
-		if sub.Remaining() % 8 != 0 { return .Err(.UnexpectedEof) }
+		var sub = try self.ReadPackedReader()
+		if sub.Remaining() % 8 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
 		let out: List[U64] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadFixed64())
@@ -1121,8 +1168,8 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `sfixed64` values.
 
 	pub fun ReadPackedSFixed64(var self) -> List[I64] ! ProtoError {
-		var sub = try self.ReadSubReader()
-		if sub.Remaining() % 8 != 0 { return .Err(.UnexpectedEof) }
+		var sub = try self.ReadPackedReader()
+		if sub.Remaining() % 8 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
 		let out: List[I64] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSFixed64())
@@ -1133,8 +1180,8 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `float` values.
 
 	pub fun ReadPackedFloat(var self) -> List[F32] ! ProtoError {
-		var sub = try self.ReadSubReader()
-		if sub.Remaining() % 4 != 0 { return .Err(.UnexpectedEof) }
+		var sub = try self.ReadPackedReader()
+		if sub.Remaining() % 4 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
 		let out: List[F32] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadFloat())
@@ -1145,8 +1192,8 @@ def ProtoReader {
 	/// Reads a length-delimited packed sequence of `double` values.
 
 	pub fun ReadPackedDouble(var self) -> List[F64] ! ProtoError {
-		var sub = try self.ReadSubReader()
-		if sub.Remaining() % 8 != 0 { return .Err(.UnexpectedEof) }
+		var sub = try self.ReadPackedReader()
+		if sub.Remaining() % 8 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
 		let out: List[F64] = []
 		for !sub.IsEof() {
 			out.Push(try sub.ReadDouble())
@@ -1161,6 +1208,7 @@ def ProtoReader {
 	}
 
 	/// Skips the payload of an unknown field whose tag had wire type `wireType`.
+	/// For `StartGroup`, skips until any `EndGroup` tag (use `SkipFieldTagged` to validate the group field number).
 
 	pub fun SkipField(var self, wireType: WireType) -> Unit ! ProtoError {
 		match wireType {
@@ -1196,7 +1244,7 @@ def ProtoReader {
 						self.depth -= 1
 						return .Ok(.())
 					}
-					let skipRes = self.SkipField(innerTag.wireType)
+					let skipRes = self.SkipFieldTagged(innerTag)
 					if let .Err(e) = skipRes {
 						self.depth -= 1
 						return .Err(e)
@@ -1208,11 +1256,39 @@ def ProtoReader {
 		}
 	}
 
+	/// Skips an unknown field identified by `tag`, validating that `EndGroup` field numbers match `StartGroup`.
+
+	pub fun SkipFieldTagged(var self, tag: ProtoTag) -> Unit ! ProtoError {
+		if tag.wireType != .StartGroup { return self.SkipField(tag.wireType) }
+		if self.depth >= self.maxDepth { return .Err(.RecursionLimitExceeded) }
+		self.depth += 1
+		for {
+			if self.IsEof() {
+				self.depth -= 1
+				return .Err(.UnexpectedEof)
+			}
+			let innerTag = try self.ReadTag()
+			if innerTag.wireType == .EndGroup {
+				self.depth -= 1
+				if innerTag.fieldNumber != tag.fieldNumber {
+					return .Err(.Custom("protobuf: mismatched group end tag: expected field " + I64ToString(tag.fieldNumber as I64) + ", got " + I64ToString(innerTag.fieldNumber as I64)))
+				}
+				return .Ok(.())
+			}
+			let skipRes = self.SkipFieldTagged(innerTag)
+			if let .Err(e) = skipRes {
+				self.depth -= 1
+				return .Err(e)
+			}
+		}
+		.Ok(.())
+	}
+
 	/// Skips and captures the raw wire bytes (including re-encoded tag) of an unknown field for preservation.
 
 	pub fun ReadRawField(var self, tag: ProtoTag) -> List[U8] ! ProtoError {
 		let start = self.pos
-		_ = try self.SkipField(tag.wireType)
+		_ = try self.SkipFieldTagged(tag)
 		let finish = self.pos
 		var w = ProtoWriter.New()
 		w.WriteTag(tag.fieldNumber, tag.wireType)

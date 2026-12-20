@@ -1502,3 +1502,290 @@ fun TestGenerateFilesCollisionAndProto2Codegen(t: ^testing.Test) {
 	let otherCode = genOut.files.GetOr("common_1.pb.gen.lin", "")
 	t.Assert(otherCode.Contains("pub type_: String = \"\""), "Lin keyword 'type' must be escaped to 'type_'")
 }
+
+@Test
+fun TestP0GroupTagPackedDepthLengthErrorsAndSchemaOverflow(t: ^testing.Test) {
+	// PB-1: mismatched group end tag field number must fail in SkipFieldTagged and ReadRawField.
+	var gw = ProtoWriter.New()
+	gw.WriteTag(14 as I32, .StartGroup)
+	gw.WriteInt32Field(15 as I32, 42 as I32)
+	gw.WriteTag(99 as I32, .EndGroup)
+	let gBytes = gw.Bytes()
+	var gr = ProtoReader.New(gBytes)
+	let gTag = match gr.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(gTag.fieldNumber as I64, 14)
+	match gr.SkipFieldTagged(gTag) {
+		.Ok(_) => t.Fail("expected mismatched group end tag error")
+		.Err(e) => t.Assert(e.Message().Contains("mismatched group end tag"), "group mismatch message: " + e.Message())
+	}
+	var gr2 = ProtoReader.New(gBytes)
+	let gTag2 = match gr2.ReadTag() {
+		.Ok(v) => v
+		.Err(_) => Tag(14 as I32, .StartGroup)
+	}
+	match gr2.ReadRawField(gTag2) {
+		.Ok(_) => t.Fail("ReadRawField must reject mismatched group end tag")
+		.Err(e) => t.Assert(e.Message().Contains("mismatched group end tag"), "ReadRawField group error: " + e.Message())
+	}
+
+	// Matching group end tag skips cleanly.
+	var okGw = ProtoWriter.New()
+	okGw.WriteTag(14 as I32, .StartGroup)
+	okGw.WriteInt32Field(15 as I32, 7 as I32)
+	okGw.WriteTag(14 as I32, .EndGroup)
+	var okGr = ProtoReader.New(okGw.Bytes())
+	let okTag = match okGr.ReadTag() {
+		.Ok(v) => v
+		.Err(_) => ProtoTag{ fieldNumber: 14 as I32; wireType: .StartGroup }
+	}
+	if let .Err(e) = okGr.SkipFieldTagged(okTag) {
+		t.Fail("matching group should skip: " + e.Message())
+	}
+	t.Assert(okGr.IsEof(), "group skip should consume all bytes")
+
+	// PB-2: Tag/WriteTag validation.
+	if let .Ok(_) = TryTag(0 as I32, .Varint) {
+		t.Fail("TryTag(0) must fail")
+	}
+	if let .Ok(_) = TryTag(-3 as I32, .Varint) {
+		t.Fail("TryTag(-3) must fail")
+	}
+	if let .Ok(_) = TryTag(MAX_FIELD_NUMBER + 1 as I32, .Varint) {
+		t.Fail("TryTag(>MAX) must fail")
+	}
+	match TryTag(19000 as I32, .Varint) {
+		.Ok(_) => t.Fail("TryTag(19000) reserved range must fail")
+		.Err(e) => t.Assert(e.Message().Contains("19000..19999"), "reserved range error: " + e.Message())
+	}
+	match TryTag(7 as I32, .Varint) {
+		.Ok(raw) => t.Equal(raw, Tag(7 as I32, .Varint))
+		.Err(e) => t.Fail("TryTag(7) failed: " + e.Message())
+	}
+	var tw = ProtoWriter.New()
+	if let .Ok(_) = tw.TryWriteTag(0 as I32, .Varint) {
+		t.Fail("TryWriteTag(0) must fail")
+	}
+	if let .Err(e) = tw.TryWriteTag(19999 as I32, .Varint) {
+		t.Assert(e.Message().Contains("19000..19999"), "TryWriteTag reserved error: " + e.Message())
+	}
+	if let .Err(e) = tw.TryWriteTag(3 as I32, .Varint) {
+		t.Fail("TryWriteTag(3) failed: " + e.Message())
+	}
+
+	// PB-3: packed reads must not consume recursion depth / trip maxDepth.
+	var pw = ProtoWriter.New()
+	pw.WritePackedInt32(1 as I32, [1 as I32, 2 as I32, 3 as I32])
+	let packedBytes = pw.Bytes()
+	var pr = ProtoReader.FromRange(packedBytes, 0, packedBytes.Len(), 1)
+	_ = match pr.ReadTag() {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.Message())
+	}
+	match pr.ReadPackedInt32() {
+		.Ok(vals) => t.Equal(vals.Len(), 3)
+		.Err(e) => t.Fail("packed at maxDepth should succeed: " + e.Message())
+	}
+	// Packed at maxDepth=1 inside a submessage at depth 1 must still succeed.
+	var nestedW = ProtoWriter.New()
+	var innerW = ProtoWriter.New()
+	innerW.WritePackedInt32(1 as I32, [9 as I32, 8 as I32])
+	nestedW.WriteMessageField(2 as I32, innerW.Bytes())
+	let nestedBytes = nestedW.Bytes()
+	var nr = ProtoReader.FromRange(nestedBytes, 0, nestedBytes.Len(), 1)
+	let outerTag = match nr.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	let sub = match nr.ReadSubReader() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("ReadSubReader at depth 0/maxDepth 1 failed: " + e.Message())
+			return
+		}
+	}
+	var subR = sub
+	let innerTag = match subR.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(innerTag.fieldNumber as I64, 1)
+	match subR.ReadPackedInt32() {
+		.Ok(vals) => t.Equal(vals.Len(), 2)
+		.Err(e) => t.Fail("packed at depth 1/maxDepth 1 failed: " + e.Message())
+	}
+	// Nested submessage beyond maxDepth still fails.
+	var deepW = ProtoWriter.New()
+	var deepInner = ProtoWriter.New()
+	deepInner.WriteMessageField(1 as I32, [])
+	deepW.WriteMessageField(1 as I32, deepInner.Bytes())
+	var dr = ProtoReader.FromRange(deepW.Bytes(), 0, deepW.Bytes().Len(), 1)
+	_ = dr.ReadTag()
+	let dsub = match dr.ReadSubReader() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("first level submessage should succeed: " + e.Message())
+			return
+		}
+	}
+	var dsubR = dsub
+	_ = dsubR.ReadTag()
+	if let .Ok(_) = dsubR.ReadSubReader() {
+		t.Fail("nested submessage beyond maxDepth must fail")
+	}
+
+	// PB-4: negative length prefix -> InvalidLength; misaligned packed fixed32 -> InvalidLength.
+	let negLenBytes: List[U8] = [0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0x01 as U8]
+	var nlR = ProtoReader.New(negLenBytes)
+	match nlR.ReadBytes() {
+		.Ok(_) => t.Fail("negative length prefix must fail")
+		.Err(e) => t.Assert(match e {
+			.InvalidLength(_) => true
+			_ => false
+		}, "expected InvalidLength, got " + e.Message())
+	}
+	var misW = ProtoWriter.New()
+	let misPayload: List[U8] = [1 as U8, 2 as U8, 3 as U8, 4 as U8, 5 as U8]
+	misW.WriteBytes(misPayload)
+	var misR = ProtoReader.New(misW.Bytes())
+	match misR.ReadPackedFixed32() {
+		.Ok(_) => t.Fail("misaligned packed fixed32 must fail")
+		.Err(e) => t.Assert(match e {
+			.InvalidLength(_) => true
+			_ => false
+		}, "expected InvalidLength for misaligned packed fixed32, got " + e.Message())
+	}
+	// SetMaxDepth(0) normalizes to DEFAULT_RECURSION_LIMIT instead of blocking first submessage.
+	var sdW = ProtoWriter.New()
+	var sdInner = ProtoWriter.New()
+	sdInner.WriteInt32Field(1 as I32, 1 as I32)
+	sdW.WriteMessageField(2 as I32, sdInner.Bytes())
+	var sdR = ProtoReader.FromRange(sdW.Bytes(), 0, sdW.Bytes().Len(), 100)
+	sdR.SetMaxDepth(0)
+	_ = sdR.ReadTag()
+	if let .Err(e) = sdR.ReadSubReader() {
+		t.Fail("SetMaxDepth(0) should normalize to default limit: " + e.Message())
+	}
+	var sdR2 = ProtoReader.FromRange(sdW.Bytes(), 0, sdW.Bytes().Len(), 100)
+	sdR2.SetMaxDepth(-5)
+	_ = sdR2.ReadTag()
+	if let .Err(e) = sdR2.ReadSubReader() {
+		t.Fail("SetMaxDepth(-5) should normalize to default limit: " + e.Message())
+	}
+
+	// PB-5: hex/octal literal overflow rejected.
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0xFFFFFFFFFFFFFFFFF; }") {
+		.Ok(_) => t.Fail("hex overflow must fail")
+		.Err(e) => t.Assert(e.message.Contains("overflow"), "hex overflow error: " + e.message)
+	}
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 07777777777777777777777; }") {
+		.Ok(_) => t.Fail("octal overflow must fail")
+		.Err(e) => t.Assert(e.message.Contains("overflow"), "octal overflow error: " + e.message)
+	}
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0x10; int32 y = 077; }") {
+		.Ok(fd) => t.Equal(fd.messages[0].fields.Len(), 2)
+		.Err(e) => t.Fail("valid hex/octal should parse: " + e.message)
+	}
+
+	// PB-6: oneof option with dotted name.
+	let oneofSrc = "syntax = \"proto2\";\nmessage M {\n  oneof choice {\n    option foo.bar = 1;\n    string s = 1;\n  }\n}\n"
+	match ParseProto(oneofSrc) {
+		.Ok(fd) => {
+			t.Equal(fd.messages.Len(), 1)
+			t.Equal(fd.messages[0].oneofs.Len(), 1)
+			t.Equal(fd.messages[0].oneofs[0].options.Len(), 1)
+			t.Equal(fd.messages[0].oneofs[0].options[0].name, "foo.bar")
+		}
+		.Err(e) => t.Fail("oneof dotted option should parse: " + e.message)
+	}
+}
+
+@Test
+fun TestP0Proto2DefaultCodegen(t: ^testing.Test) {
+	let src = """
+		syntax = "proto2";
+		enum Color { RED = 0; GREEN = 1; }
+		message Defaults {
+			optional int32 count = 1 [default = 42];
+			optional int64 big = 2 [default = -9001];
+			optional uint32 u = 3 [default = 7];
+			optional uint64 ul = 4 [default = 8];
+			optional string label = 5 [default = 'hi"there'];
+			optional bool flag = 6 [default = true];
+			optional float ratio = 7 [default = 1.5];
+			optional double d = 8 [default = 2.5];
+			optional bytes raw = 9 [default = "ab"];
+			optional Color color = 10 [default = GREEN];
+			optional string empty_def = 11 [default = ""];
+		}
+		"""
+	let files: Map[String, String] = [:]
+	files.Set("defaults.proto", src)
+	let genOut = GenerateFiles(files, CodegenOptions{ protobufImport: ""; emitBanner: false })
+	t.Equal(genOut.diagnostics.Len(), 0)
+	let code = genOut.files.GetOr("defaults.pb.gen.lin", "")
+	t.Assert(code.Contains("pub count: ?I32 = .Some(42 as I32)"), "int32 default")
+	t.Assert(code.Contains("pub big: ?I64 = .Some(-9001)"), "int64 default")
+	t.Assert(code.Contains("pub u: ?U32 = .Some(7u32)"), "uint32 default")
+	t.Assert(code.Contains("pub ul: ?U64 = .Some(8u64)"), "uint64 default")
+	t.Assert(code.Contains("pub label: ?String = .Some(\"hi\\\"there\")"), "string default with quote")
+	t.Assert(code.Contains("pub flag: ?Bool = .Some(true)"), "bool default")
+	t.Assert(code.Contains("pub ratio: ?F32 = .Some(1.5 as F32)"), "float default")
+	t.Assert(code.Contains("pub d: ?F64 = .Some(2.5)"), "double default")
+	t.Assert(code.Contains("pub raw: ?List[U8] = .Some([97 as U8, 98 as U8])"), "bytes default")
+	t.Assert(code.Contains("pub color: ?Color = .Some(.Green)"), "enum default variant")
+	t.Assert(code.Contains("pub emptyDef: ?String = .Some(\"\")"), "empty string default")
+}
+
+@Test
+fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
+	let linBin = FindLocalLinBinary()
+	if linBin == "" {
+		t.Skip("local lin binary not found")
+		return
+	}
+	let pbDir = FindLocalProtobufDir()
+	let tmp = t.TempDir()
+	let proj = tmp + "/cli_pb_app"
+	t.Assert(fs.EnsureDir(proj + "/src").Ok() != .None, "create src dir")
+	t.Assert(fs.EnsureDir(proj + "/proto").Ok() != .None, "create proto dir")
+	let relPbDir = RelPathFromDir(proj, pbDir)
+	let tomlSrc = """
+		[package]
+		name = "cli_pb_app"
+		version = "0.1.0"
+		entry = "src"
+
+		[dependencies]
+		protobuf = { path = "
+		""" + relPbDir + "\" }\n"
+	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None, "write lin.toml")
+	let mainSrc = "import protobuf\n\npub fun Main() -> I64 {\n\tprotobuf.RunCli()\n}\n"
+	t.Assert(fs.WriteText(proj + "/src/main.lin", mainSrc).Ok() != .None, "write main.lin")
+	let protoA = "syntax = \"proto3\";\nmessage A { int32 id = 1; }\n"
+	let protoB = "syntax = \"proto3\";\nmessage B { string name = 1; }\n"
+	t.Assert(fs.WriteText(proj + "/proto/a.proto", protoA).Ok() != .None, "write a.proto")
+	t.Assert(fs.WriteText(proj + "/proto/b.proto", protoB).Ok() != .None, "write b.proto")
+
+	// PB-8: --out with multiple inputs must fail with diagnostics (non-zero exit).
+	let rcMulti = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out '" + proj + "/out.lin' '" + proj + "/proto/a.proto' '" + proj + "/proto/b.proto'")
+	t.Equal(rcMulti, 1, "multiple inputs with --out must exit 1")
+	// Missing value for --out must fail.
+	let rcMissing = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out")
+	t.Equal(rcMissing, 1, "missing --out value must exit 1")
+	// Single input with --out succeeds and writes the output file.
+	let rcOk = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out '" + proj + "/out.lin' '" + proj + "/proto/a.proto'")
+	t.Equal(rcOk, 0, "single input with --out must succeed")
+	t.Assert(fs.Exists(proj + "/out.lin"), "output file should be written")
+}
