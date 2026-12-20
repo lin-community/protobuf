@@ -352,54 +352,61 @@ def GenContext {
 		.None
 	}
 
-	fun ResolveType(self, scope: List[String], rawType: String) -> ResolvedType {
+	fun TryResolveType(self, scope: List[String], rawType: String) -> ?ResolvedType {
 		if IsScalarType(rawType) {
-			return ResolvedType{
+			return .Some(ResolvedType{
 				kind: .Scalar
 				protoType: rawType
 				linName: ScalarLinType(rawType)
 				enumDefaultVariant: ""
-			}
+			})
 		}
 
 		// Leading '.' forces global lookup.
 		if rawType.StartsWith(".") {
 			let stripped = self.StripPkgPrefix(rawType)
 			if let .Some(r) = self.TryLookupGlobal(stripped) {
-				return r
+				return .Some(r)
 			}
-		} else {
-			// Walk scopes from innermost to outermost.
-			var depth = scope.Len()
-			for depth > 0 {
-				let sb = StringBuilder.New()
-				var i = 0
-				for i < depth {
-					if i > 0 {
-						sb.Append(".")
-					}
-					sb.Append(scope[i])
-					i += 1
-				}
-				sb.Append(".")
-				sb.Append(rawType)
-				if let .Some(r) = self.TryLookupGlobal(sb.Build()) {
-					return r
-				}
-				depth -= 1
-			}
-			if let .Some(r) = self.TryLookupGlobal(rawType) {
-				return r
-			}
-			let stripped = self.StripPkgPrefix(rawType)
-			if stripped != rawType {
-				if let .Some(r) = self.TryLookupGlobal(stripped) {
-					return r
-				}
-			}
+			return .None
 		}
 
-		// Fallback for external/imported message types.
+		// Walk scopes from innermost to outermost.
+		var depth = scope.Len()
+		for depth > 0 {
+			let sb = StringBuilder.New()
+			var i = 0
+			for i < depth {
+				if i > 0 {
+					sb.Append(".")
+				}
+				sb.Append(scope[i])
+				i += 1
+			}
+			sb.Append(".")
+			sb.Append(rawType)
+			if let .Some(r) = self.TryLookupGlobal(sb.Build()) {
+				return .Some(r)
+			}
+			depth -= 1
+		}
+		if let .Some(r) = self.TryLookupGlobal(rawType) {
+			return .Some(r)
+		}
+		let stripped = self.StripPkgPrefix(rawType)
+		if stripped != rawType {
+			if let .Some(r) = self.TryLookupGlobal(stripped) {
+				return .Some(r)
+			}
+		}
+		.None
+	}
+
+	fun ResolveType(self, scope: List[String], rawType: String) -> ResolvedType {
+		if let .Some(r) = self.TryResolveType(scope, rawType) {
+			return r
+		}
+		// Fallback for unvalidated direct GenerateFile calls; GenerateFromProtoSource rejects unresolved types.
 		let fallback = ToPascalCase(LastSegment(rawType))
 		ResolvedType{
 			kind: .Message
@@ -407,6 +414,53 @@ def GenContext {
 			linName: fallback
 			enumDefaultVariant: ""
 		}
+	}
+
+	fun ValidateFieldType(self, scope: List[String], messageName: String, f: FieldDescriptor) -> Unit ! ParseError {
+		if f.isMap {
+			if let .None = self.TryResolveType(scope, f.mapValueType) {
+				return .Err(ParseError{
+					file: self.fd.name
+					line: f.line
+					col: 1
+					message: "unresolved type '" + f.mapValueType + "' on map field '" + f.name + "' in message '" + messageName + "'"
+				})
+			}
+			return .Ok(.())
+		}
+		if let .None = self.TryResolveType(scope, f.typeName) {
+			return .Err(ParseError{
+				file: self.fd.name
+				line: f.line
+				col: 1
+				message: "unresolved type '" + f.typeName + "' on field '" + f.name + "' in message '" + messageName + "'"
+			})
+		}
+		.Ok(.())
+	}
+
+	fun ValidateMessageTypes(self, scope: List[String], msg: MessageDescriptor) -> Unit ! ParseError {
+		let curScope = AppendScope(scope, msg.name)
+		for f in msg.fields {
+			try self.ValidateFieldType(curScope, msg.name, f)
+		}
+		for oo in msg.oneofs {
+			for f in oo.fields {
+				try self.ValidateFieldType(curScope, msg.name, f)
+			}
+		}
+		for nm in msg.nestedMessages {
+			try self.ValidateMessageTypes(curScope, nm)
+		}
+		.Ok(.())
+	}
+
+	fun ValidateAllTypes(self) -> Unit ! ParseError {
+		let empty: List[String] = []
+		for msg in self.fd.messages {
+			try self.ValidateMessageTypes(empty, msg)
+		}
+		.Ok(.())
 	}
 
 	fun CollectMsgDepsRec(var self, scope: List[String], msg: MessageDescriptor) {
@@ -618,6 +672,31 @@ def GenContext {
 		sb.Build()
 	}
 
+	fun NormalizeLinFloat(self, raw: String) -> String {
+		_ = self
+		var s = raw
+		if s.StartsWith("+") {
+			s = s.Slice(1, s.Len())
+		}
+		var sign = ""
+		if s.StartsWith("-") {
+			sign = "-"
+			s = s.Slice(1, s.Len())
+		}
+		if s.StartsWith(".") {
+			s = "0" + s
+		}
+		if s.EndsWith(".") {
+			s = s + "0"
+		}
+		s = s.Replace(".e", ".0e")
+		s = s.Replace(".E", ".0E")
+		if !s.Contains(".") && !s.Contains("e") && !s.Contains("E") {
+			s = s + ".0"
+		}
+		sign + s
+	}
+
 	fun NumericDefaultExpr(self, protoType: String, raw: String) -> String {
 		_ = self
 		let low = raw.ToLower()
@@ -627,7 +706,7 @@ def GenContext {
 		if low == "-inf" || low == "-infinity" {
 			return if protoType == "float" { "(-1.0 / 0.0) as F32" } else { "-1.0 / 0.0" }
 		}
-		if low == "nan" {
+		if low == "nan" || low == "+nan" || low == "-nan" {
 			return if protoType == "float" { "(0.0 / 0.0) as F32" } else { "0.0 / 0.0" }
 		}
 		match protoType {
@@ -635,8 +714,8 @@ def GenContext {
 			"int64" | "sint64" | "sfixed64" => raw
 			"uint32" | "fixed32" => raw + "u32"
 			"uint64" | "fixed64" => raw + "u64"
-			"float" => if raw.Contains(".") || raw.Contains("e") || raw.Contains("E") { raw + " as F32" } else { raw + ".0 as F32" }
-			"double" => if raw.Contains(".") || raw.Contains("e") || raw.Contains("E") { raw } else { raw + ".0" }
+			"float" => self.NormalizeLinFloat(raw) + " as F32"
+			"double" => self.NormalizeLinFloat(raw)
 			_ => raw
 		}
 	}
@@ -657,6 +736,7 @@ def GenContext {
 			let vtRes = self.ResolveType(scope, f.mapValueType)
 			return .("Map[" + kt + ", " + vtRes.linName + "]", "[:]")
 		}
+
 		let rt = self.ResolveType(scope, f.typeName)
 		if f.label == .Repeated { return .("List[" + rt.linName + "]", "[]") }
 		if rt.kind == .Message {
@@ -719,7 +799,7 @@ def GenContext {
 	fun EmitMapEntryEncode(var self, f: FieldDescriptor, scope: List[String], kExpr: String, vExpr: String) {
 		let fnStr = I64ToString(f.number as I64) + " as I32"
 		let vRt = self.ResolveType(scope, f.mapValueType)
-		self.w.Line("var __ew = " + self.pbPrefix + "ProtoWriter.New()")
+		self.w.Line("__ew.Reset()")
 		let kCond = self.EmitNonDefaultCondition(f.mapKeyType, .Scalar, kExpr)
 		self.w.Line("if " + kCond + " {")
 		self.w.Indent()
@@ -756,6 +836,7 @@ def GenContext {
 		if f.isMap {
 			self.w.Line("if self." + linField + ".Len() > 0 {")
 			self.w.Indent()
+			self.w.Line("var __ew = " + self.pbPrefix + "ProtoWriter.New()")
 			if self.opts.sortMapKeys && f.mapKeyType != "bool" {
 				self.w.Line("var __keys = self." + linField + ".Keys()")
 				self.w.Line("__keys.Sort()")
@@ -887,15 +968,70 @@ def GenContext {
 		self.w.Line("}")
 	}
 
+	fun EmitExpectWire(var self, tagVar: String, expected: String) {
+		self.w.Line("if " + tagVar + ".wireType != ." + expected + " {")
+		self.w.Indent()
+		self.w.Line("return .Err(.UnexpectedWireType(" + tagVar + ".fieldNumber, ." + expected + ", " + tagVar + ".wireType))")
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
 	fun EmitScalarReadArmBody(var self, readerVar: String, tagVar: String, protoType: String, assignTarget: String) {
 		let expWire = ScalarWireTypeVariant(protoType)
 		let readMethod = ScalarReadMethod(protoType)
-		self.w.Line("if " + tagVar + ".wireType != ." + expWire + " {")
+		self.EmitExpectWire(tagVar, expWire)
+		self.w.Line(assignTarget + " = try " + readerVar + "." + readMethod + "()")
+	}
+
+	fun EmitMapDecodeArm(var self, linField: String, f: FieldDescriptor, scope: List[String]) {
+		let kt = ScalarLinType(f.mapKeyType)
+		let kDef = ScalarDefaultExpr(f.mapKeyType)
+		let vRt = self.ResolveType(scope, f.mapValueType)
+		let vDef = match vRt.kind {
+			.Scalar => ScalarDefaultExpr(f.mapValueType)
+			.Enum => vRt.linName + "." + vRt.enumDefaultVariant
+			.Message => vRt.linName + ".New()"
+		}
+		self.EmitExpectWire("tag", "LengthDelimited")
+		self.w.Line("var __er = try r.ReadSubReader()")
+		self.w.Line("var __mk: " + kt + " = " + kDef)
+		self.w.Line("var __mv: " + vRt.linName + " = " + vDef)
+		self.w.Line("for !__er.IsEof() {")
 		self.w.Indent()
-		self.w.Line("return .Err(.UnexpectedWireType(" + tagVar + ".fieldNumber, ." + expWire + ", " + tagVar + ".wireType))")
+		self.w.Line("let __et = try __er.ReadTag()")
+		self.w.Line("match __et.fieldNumber as I64 {")
+		self.w.Indent()
+		self.w.Line("1 => {")
+		self.w.Indent()
+		self.EmitScalarReadArmBody("__er", "__et", f.mapKeyType, "__mk")
 		self.w.Dedent()
 		self.w.Line("}")
-		self.w.Line(assignTarget + " = try " + readerVar + "." + readMethod + "()")
+		self.w.Line("2 => {")
+		self.w.Indent()
+		match vRt.kind {
+			.Scalar => self.EmitScalarReadArmBody("__er", "__et", f.mapValueType, "__mv")
+			.Enum => {
+				self.EmitExpectWire("__et", "Varint")
+				self.w.Line("__mv = " + vRt.linName + ".FromProtoOrDefault(try __er.ReadInt32())")
+			}
+			.Message => {
+				self.EmitExpectWire("__et", "LengthDelimited")
+				self.w.Line("var __vr = try __er.ReadSubReader()")
+				self.w.Line("_ = try __mv.MergeProtoFrom(var __vr)")
+			}
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Line("_ => {")
+		self.w.Indent()
+		self.w.Line("_ = try __er.SkipFieldTagged(__et)")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Line("self." + linField + ".Set(__mk, __mv)")
 	}
 
 	fun EmitFieldDecodeArm(var self, ownerLin: String, scope: List[String], f: FieldDescriptor) {
@@ -904,66 +1040,7 @@ def GenContext {
 		self.w.Indent()
 
 		if f.isMap {
-			let kt = ScalarLinType(f.mapKeyType)
-			let kDef = ScalarDefaultExpr(f.mapKeyType)
-			let vRt = self.ResolveType(scope, f.mapValueType)
-			let vDef = match vRt.kind {
-				.Scalar => ScalarDefaultExpr(f.mapValueType)
-				.Enum => vRt.linName + "." + vRt.enumDefaultVariant
-				.Message => vRt.linName + ".New()"
-			}
-			self.w.Line("if tag.wireType != .LengthDelimited {")
-			self.w.Indent()
-			self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
-			self.w.Dedent()
-			self.w.Line("}")
-			self.w.Line("var __er = try r.ReadSubReader()")
-			self.w.Line("var __mk: " + kt + " = " + kDef)
-			self.w.Line("var __mv: " + vRt.linName + " = " + vDef)
-			self.w.Line("for !__er.IsEof() {")
-			self.w.Indent()
-			self.w.Line("let __et = try __er.ReadTag()")
-			self.w.Line("match __et.fieldNumber as I64 {")
-			self.w.Indent()
-			self.w.Line("1 => {")
-			self.w.Indent()
-			self.EmitScalarReadArmBody("__er", "__et", f.mapKeyType, "__mk")
-			self.w.Dedent()
-			self.w.Line("}")
-			self.w.Line("2 => {")
-			self.w.Indent()
-			match vRt.kind {
-				.Scalar => self.EmitScalarReadArmBody("__er", "__et", f.mapValueType, "__mv")
-				.Enum => {
-					self.w.Line("if __et.wireType != .Varint {")
-					self.w.Indent()
-					self.w.Line("return .Err(.UnexpectedWireType(__et.fieldNumber, .Varint, __et.wireType))")
-					self.w.Dedent()
-					self.w.Line("}")
-					self.w.Line("__mv = " + vRt.linName + ".FromProtoOrDefault(try __er.ReadInt32())")
-				}
-				.Message => {
-					self.w.Line("if __et.wireType != .LengthDelimited {")
-					self.w.Indent()
-					self.w.Line("return .Err(.UnexpectedWireType(__et.fieldNumber, .LengthDelimited, __et.wireType))")
-					self.w.Dedent()
-					self.w.Line("}")
-					self.w.Line("var __vr = try __er.ReadSubReader()")
-					self.w.Line("_ = try __mv.MergeProtoFrom(var __vr)")
-				}
-			}
-			self.w.Dedent()
-			self.w.Line("}")
-			self.w.Line("_ => {")
-			self.w.Indent()
-			self.w.Line("_ = try __er.SkipFieldTagged(__et)")
-			self.w.Dedent()
-			self.w.Line("}")
-			self.w.Dedent()
-			self.w.Line("}")
-			self.w.Dedent()
-			self.w.Line("}")
-			self.w.Line("self." + linField + ".Set(__mk, __mv)")
+			self.EmitMapDecodeArm(linField, f, scope)
 			self.w.Dedent()
 			self.w.Line("}")
 			return
@@ -1023,18 +1100,10 @@ def GenContext {
 				self.w.Line("}")
 			} else if rt.kind == .Scalar {
 				let readOne = ScalarReadMethod(f.typeName)
-				self.w.Line("if tag.wireType != .LengthDelimited {")
-				self.w.Indent()
-				self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
-				self.w.Dedent()
-				self.w.Line("}")
+				self.EmitExpectWire("tag", "LengthDelimited")
 				self.w.Line("self." + linField + ".Push(try r." + readOne + "())")
 			} else {
-				self.w.Line("if tag.wireType != .LengthDelimited {")
-				self.w.Indent()
-				self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
-				self.w.Dedent()
-				self.w.Line("}")
+				self.EmitExpectWire("tag", "LengthDelimited")
 				self.w.Line("var __subR = try r.ReadSubReader()")
 				self.w.Line("let __sub = try " + rt.linName + ".DecodeProtoFrom(var __subR)")
 				self.w.Line("self." + linField + ".Push(__sub)")
@@ -1046,11 +1115,7 @@ def GenContext {
 
 		if rt.kind == .Message {
 			let isRec = self.IsRecursiveField(ownerLin, rt.linName)
-			self.w.Line("if tag.wireType != .LengthDelimited {")
-			self.w.Indent()
-			self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
-			self.w.Dedent()
-			self.w.Line("}")
+			self.EmitExpectWire("tag", "LengthDelimited")
 			self.w.Line("var __subR = try r.ReadSubReader()")
 			self.w.Line("var __sub = match self." + linField + " {")
 			self.w.Indent()
@@ -1074,11 +1139,7 @@ def GenContext {
 		}
 
 		if rt.kind == .Enum {
-			self.w.Line("if tag.wireType != .Varint {")
-			self.w.Indent()
-			self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .Varint, tag.wireType))")
-			self.w.Dedent()
-			self.w.Line("}")
+			self.EmitExpectWire("tag", "Varint")
 			self.w.Line("let __ev = try r.ReadInt32()")
 			self.w.Line("if let .Ok(__e) = " + rt.linName + ".FromProto(__ev) {")
 			self.w.Indent()
@@ -1096,11 +1157,7 @@ def GenContext {
 
 		let expWire = ScalarWireTypeVariant(f.typeName)
 		let readMethod = ScalarReadMethod(f.typeName)
-		self.w.Line("if tag.wireType != ." + expWire + " {")
-		self.w.Indent()
-		self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, ." + expWire + ", tag.wireType))")
-		self.w.Dedent()
-		self.w.Line("}")
+		self.EmitExpectWire("tag", expWire)
 		if f.label == .Optional {
 			self.w.Line("self." + linField + " = .Some(try r." + readMethod + "())")
 		} else {
@@ -1121,19 +1178,11 @@ def GenContext {
 				.Scalar => {
 					let expWire = ScalarWireTypeVariant(f.typeName)
 					let readMethod = ScalarReadMethod(f.typeName)
-					self.w.Line("if tag.wireType != ." + expWire + " {")
-					self.w.Indent()
-					self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, ." + expWire + ", tag.wireType))")
-					self.w.Dedent()
-					self.w.Line("}")
+					self.EmitExpectWire("tag", expWire)
 					self.w.Line("self." + linField + " = .Some(." + varName + "(try r." + readMethod + "()))")
 				}
 				.Enum => {
-					self.w.Line("if tag.wireType != .Varint {")
-					self.w.Indent()
-					self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .Varint, tag.wireType))")
-					self.w.Dedent()
-					self.w.Line("}")
+					self.EmitExpectWire("tag", "Varint")
 					self.w.Line("let __ev = try r.ReadInt32()")
 					self.w.Line("if let .Ok(__e) = " + rt.linName + ".FromProto(__ev) {")
 					self.w.Indent()
@@ -1143,11 +1192,7 @@ def GenContext {
 				}
 				.Message => {
 					let isRec = self.IsRecursiveField(ownerLin, rt.linName)
-					self.w.Line("if tag.wireType != .LengthDelimited {")
-					self.w.Indent()
-					self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
-					self.w.Dedent()
-					self.w.Line("}")
+					self.EmitExpectWire("tag", "LengthDelimited")
 					self.w.Line("var __subR = try r.ReadSubReader()")
 					self.w.Line("var __sub = " + rt.linName + ".New()")
 					self.w.Line("if let .Some(__cur) = self." + linField + " {")
@@ -1450,123 +1495,76 @@ fun LastSegment(s: String) -> String {
 	s
 }
 
-fun ScalarLinType(protoType: String) -> String {
-	match protoType {
-		"int32" | "sint32" | "sfixed32" => "I32"
-		"int64" | "sint64" | "sfixed64" => "I64"
-		"uint32" | "fixed32" => "U32"
-		"uint64" | "fixed64" => "U64"
-		"bool" => "Bool"
-		"float" => "F32"
-		"double" => "F64"
-		"string" => "String"
-		"bytes" => "List[U8]"
-		_ => "I64"
+struct ScalarInfo {
+	linType: String
+	defaultExpr: String
+	wireVariant: String
+	writeMethod: String
+	writePackedMethod: String
+	readMethod: String
+	readPackedMethod: String
+}
+
+fun ScalarInfoNew(linType: String, defaultExpr: String, wireVariant: String, writeMethod: String, writePackedMethod: String, readMethod: String, readPackedMethod: String) -> ScalarInfo {
+	ScalarInfo{
+		linType: linType
+		defaultExpr: defaultExpr
+		wireVariant: wireVariant
+		writeMethod: writeMethod
+		writePackedMethod: writePackedMethod
+		readMethod: readMethod
+		readPackedMethod: readPackedMethod
 	}
+}
+
+/// Single source of truth for protobuf scalar type mappings (Lin type, defaults, wire types, reader/writer methods).
+fun ScalarInfoOf(protoType: String) -> ScalarInfo {
+	match protoType {
+		"int32" => ScalarInfoNew("I32", "0 as I32", "Varint", "WriteInt32Field", "WritePackedInt32", "ReadInt32", "ReadPackedInt32")
+		"sint32" => ScalarInfoNew("I32", "0 as I32", "Varint", "WriteSInt32Field", "WritePackedSInt32", "ReadSInt32", "ReadPackedSInt32")
+		"sfixed32" => ScalarInfoNew("I32", "0 as I32", "Fixed32", "WriteSFixed32Field", "WritePackedSFixed32", "ReadSFixed32", "ReadPackedSFixed32")
+		"int64" => ScalarInfoNew("I64", "0", "Varint", "WriteInt64Field", "WritePackedInt64", "ReadInt64", "ReadPackedInt64")
+		"sint64" => ScalarInfoNew("I64", "0", "Varint", "WriteSInt64Field", "WritePackedSInt64", "ReadSInt64", "ReadPackedSInt64")
+		"sfixed64" => ScalarInfoNew("I64", "0", "Fixed64", "WriteSFixed64Field", "WritePackedSFixed64", "ReadSFixed64", "ReadPackedSFixed64")
+		"uint32" => ScalarInfoNew("U32", "0u32", "Varint", "WriteUInt32Field", "WritePackedUInt32", "ReadUInt32", "ReadPackedUInt32")
+		"fixed32" => ScalarInfoNew("U32", "0u32", "Fixed32", "WriteFixed32Field", "WritePackedFixed32", "ReadFixed32", "ReadPackedFixed32")
+		"uint64" => ScalarInfoNew("U64", "0u64", "Varint", "WriteUInt64Field", "WritePackedUInt64", "ReadUInt64", "ReadPackedUInt64")
+		"fixed64" => ScalarInfoNew("U64", "0u64", "Fixed64", "WriteFixed64Field", "WritePackedFixed64", "ReadFixed64", "ReadPackedFixed64")
+		"bool" => ScalarInfoNew("Bool", "false", "Varint", "WriteBoolField", "WritePackedBool", "ReadBool", "ReadPackedBool")
+		"float" => ScalarInfoNew("F32", "0.0 as F32", "Fixed32", "WriteFloatField", "WritePackedFloat", "ReadFloat", "ReadPackedFloat")
+		"double" => ScalarInfoNew("F64", "0.0", "Fixed64", "WriteDoubleField", "WritePackedDouble", "ReadDouble", "ReadPackedDouble")
+		"string" => ScalarInfoNew("String", "\"\"", "LengthDelimited", "WriteStringField", "WritePackedInt64", "ReadString", "ReadPackedInt64")
+		"bytes" => ScalarInfoNew("List[U8]", "[]", "LengthDelimited", "WriteBytesField", "WritePackedInt64", "ReadBytes", "ReadPackedInt64")
+		_ => ScalarInfoNew("I64", "0", "Varint", "WriteInt64Field", "WritePackedInt64", "ReadInt64", "ReadPackedInt64")
+	}
+}
+
+fun ScalarLinType(protoType: String) -> String {
+	ScalarInfoOf(protoType).linType
 }
 
 fun ScalarDefaultExpr(protoType: String) -> String {
-	match protoType {
-		"int32" | "sint32" | "sfixed32" => "0 as I32"
-		"int64" | "sint64" | "sfixed64" => "0"
-		"uint32" | "fixed32" => "0u32"
-		"uint64" | "fixed64" => "0u64"
-		"bool" => "false"
-		"float" => "0.0 as F32"
-		"double" => "0.0"
-		"string" => "\"\""
-		"bytes" => "[]"
-		_ => "0"
-	}
+	ScalarInfoOf(protoType).defaultExpr
 }
 
 fun ScalarWireTypeVariant(protoType: String) -> String {
-	match protoType {
-		"fixed64" | "sfixed64" | "double" => "Fixed64"
-		"fixed32" | "sfixed32" | "float" => "Fixed32"
-		"string" | "bytes" => "LengthDelimited"
-		_ => "Varint"
-	}
+	ScalarInfoOf(protoType).wireVariant
 }
 
 fun ScalarWriteFieldMethod(protoType: String) -> String {
-	match protoType {
-		"int32" => "WriteInt32Field"
-		"int64" => "WriteInt64Field"
-		"uint32" => "WriteUInt32Field"
-		"uint64" => "WriteUInt64Field"
-		"sint32" => "WriteSInt32Field"
-		"sint64" => "WriteSInt64Field"
-		"bool" => "WriteBoolField"
-		"fixed32" => "WriteFixed32Field"
-		"sfixed32" => "WriteSFixed32Field"
-		"fixed64" => "WriteFixed64Field"
-		"sfixed64" => "WriteSFixed64Field"
-		"float" => "WriteFloatField"
-		"double" => "WriteDoubleField"
-		"string" => "WriteStringField"
-		"bytes" => "WriteBytesField"
-		_ => "WriteInt64Field"
-	}
+	ScalarInfoOf(protoType).writeMethod
 }
 
 fun ScalarWritePackedMethod(protoType: String) -> String {
-	match protoType {
-		"int32" => "WritePackedInt32"
-		"int64" => "WritePackedInt64"
-		"uint32" => "WritePackedUInt32"
-		"uint64" => "WritePackedUInt64"
-		"sint32" => "WritePackedSInt32"
-		"sint64" => "WritePackedSInt64"
-		"bool" => "WritePackedBool"
-		"fixed32" => "WritePackedFixed32"
-		"sfixed32" => "WritePackedSFixed32"
-		"fixed64" => "WritePackedFixed64"
-		"sfixed64" => "WritePackedSFixed64"
-		"float" => "WritePackedFloat"
-		"double" => "WritePackedDouble"
-		_ => "WritePackedInt64"
-	}
+	ScalarInfoOf(protoType).writePackedMethod
 }
 
 fun ScalarReadMethod(protoType: String) -> String {
-	match protoType {
-		"int32" => "ReadInt32"
-		"int64" => "ReadInt64"
-		"uint32" => "ReadUInt32"
-		"uint64" => "ReadUInt64"
-		"sint32" => "ReadSInt32"
-		"sint64" => "ReadSInt64"
-		"bool" => "ReadBool"
-		"fixed32" => "ReadFixed32"
-		"sfixed32" => "ReadSFixed32"
-		"fixed64" => "ReadFixed64"
-		"sfixed64" => "ReadSFixed64"
-		"float" => "ReadFloat"
-		"double" => "ReadDouble"
-		"string" => "ReadString"
-		"bytes" => "ReadBytes"
-		_ => "ReadInt64"
-	}
+	ScalarInfoOf(protoType).readMethod
 }
 
 fun ScalarReadPackedMethod(protoType: String) -> String {
-	match protoType {
-		"int32" => "ReadPackedInt32"
-		"int64" => "ReadPackedInt64"
-		"uint32" => "ReadPackedUInt32"
-		"uint64" => "ReadPackedUInt64"
-		"sint32" => "ReadPackedSInt32"
-		"sint64" => "ReadPackedSInt64"
-		"bool" => "ReadPackedBool"
-		"fixed32" => "ReadPackedFixed32"
-		"sfixed32" => "ReadPackedSFixed32"
-		"fixed64" => "ReadPackedFixed64"
-		"sfixed64" => "ReadPackedSFixed64"
-		"float" => "ReadPackedFloat"
-		"double" => "ReadPackedDouble"
-		_ => "ReadPackedInt64"
-	}
+	ScalarInfoOf(protoType).readPackedMethod
 }
 
 // ============================================================================
@@ -1582,7 +1580,9 @@ pub fun GenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> String {
 /// Parses `.proto` source text and generates Lin source code using the provided `CodegenOptions`.
 pub fun GenerateFromProtoSource(fileName: String, protoSource: String, opts: CodegenOptions) -> String ! ParseError {
 	let fd = try ParseProtoNamed(fileName, protoSource)
-	.Ok(GenerateFile(fd, opts))
+	var ctx = GenContext.New(fd, opts)
+	try ctx.ValidateAllTypes()
+	.Ok(ctx.Generate())
 }
 
 /// Parses `.proto` source text and generates Lin source code using `CodegenOptions.Default()`.
@@ -1717,6 +1717,10 @@ pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 
 	if singleOutFile.Len() > 0 && inp.inputs.Len() > 1 {
 		os.WriteStderr("protobuf: --out requires exactly one input .proto file; use --out-dir for multiple inputs\n")
+		return 1
+	}
+	if toStdout && inp.inputs.Len() > 1 {
+		os.WriteStderr("protobuf: --stdout requires exactly one input .proto file; use --out-dir for multiple inputs\n")
 		return 1
 	}
 
