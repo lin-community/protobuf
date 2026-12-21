@@ -8,3 +8,4 @@ description_zh = "纯 Lin 实现的 Protocol Buffers（proto2/proto3）二进制
 license = "Apache-2.0"
 
 [dependencies]
+"lin-community/bytes" = "0.2.0"

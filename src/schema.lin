@@ -1,5 +1,7 @@
 //! Pure-Lin Protocol Buffers (proto2 & proto3) lexer and schema AST parser.
 
+import bytes
+
 /// Protocol Buffers schema syntax version (`proto2` or `proto3`).
 pub enum ProtoSyntax {
 	Proto2
@@ -243,13 +245,6 @@ fun IsHexByte(b: U8) -> Bool {
 	b >= b'0' && b <= b'9' || b >= b'a' && b <= b'f' || b >= b'A' && b <= b'F'
 }
 
-fun HexDigitValue(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
-	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
-	-1
-}
-
 struct Lexer {
 	file: String
 	src: String
@@ -375,9 +370,16 @@ def Lexer {
 						if self.pos >= self.src.Len() || !IsHexByte(self.Peek()) {
 							return .Err(self.ErrAt(self.line, self.col, "invalid hex escape in string literal"))
 						}
-						var v = HexDigitValue(self.Advance())
+						var v = match bytes.HexNibble(self.Advance()) {
+							.Some(d) => d
+							.None => return .Err(self.ErrAt(self.line, self.col, "invalid hex escape in string literal"))
+						}
 						if self.pos < self.src.Len() && IsHexByte(self.Peek()) {
-							v = v * 16 + HexDigitValue(self.Advance())
+							let lo = match bytes.HexNibble(self.Advance()) {
+								.Some(d) => d
+								.None => return .Err(self.ErrAt(self.line, self.col, "invalid hex escape in string literal"))
+							}
+							v = v * 16 + lo
 						}
 						sb.AppendByte((v & 0xFF) as U8)
 					}
@@ -631,8 +633,10 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 	if raw.Len() >= 2 && raw.ByteAt(0) == b'0' && (raw.ByteAt(1) == b'x' || raw.ByteAt(1) == b'X') {
 		var i = 2
 		for i < raw.Len() {
-			let d = HexDigitValue(raw.ByteAt(i))
-			if d < 0 { return .Err("invalid hex integer: " + raw) }
+			let d = match bytes.HexNibble(raw.ByteAt(i)) {
+				.Some(v) => v
+				.None => return .Err("invalid hex integer: " + raw)
+			}
 			let du = d as U64
 			if acc > (0x8000000000000000u64 - du) / 16u64 {
 				return .Err("integer literal overflow: " + raw)

@@ -977,6 +977,7 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "__PB_DIR__" }
+		"lin-community/bytes" = "0.2.0"
 		"""
 	let tomlSrc = tomlTemplate.Replace("__PB_DIR__", relPbDir)
 	let testSrc = """
@@ -1199,6 +1200,7 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "__PB_DIR__" }
+		"lin-community/bytes" = "0.2.0"
 
 		[[generators]]
 		name = "pb"
@@ -1731,7 +1733,7 @@ fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n"
+		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \"0.2.0\"\n"
 	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None, "write lin.toml")
 	let mainSrc = "import protobuf\n\npub fun Main() -> I64 {\n\tprotobuf.RunCli()\n}\n"
 	t.Assert(fs.WriteText(proj + "/src/main.lin", mainSrc).Ok() != .None, "write main.lin")
@@ -2068,7 +2070,7 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n"
+		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \"0.2.0\"\n"
 	let testSrc = """
 		@file:When(BuildTarget.IS_TEST)
 
@@ -2154,4 +2156,95 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 	t.Equal(checkRc, 0, "generated proto2 defaults must pass lin check --deny-warnings")
 	let testRc = os.RunCmd("'" + linBin + "' test '" + proj + "' --no-cache")
 	t.Equal(testRc, 0, "generated proto2 defaults must pass runtime test")
+}
+
+// ============================================================================
+// 5. Shared lin-community/bytes Wrapper Edge Cases (UTF-8 / ZigZag / Hex)
+// ============================================================================
+
+@Test
+fun TestSharedBytesWrappersUtf8ZigZagHexEdges(t: ^testing.Test) {
+	// ZigZag 32/64 wrappers preserve full signed-range roundtrips and boundary vectors.
+	let i32Max = 2147483647 as I32
+	let i32Min = (-2147483647 - 1) as I32
+	let i32Vals: List[I32] = [0 as I32, -1 as I32, 1 as I32, -2 as I32, 2 as I32, i32Max, i32Min, 32767 as I32, -32768 as I32]
+	for v in i32Vals {
+		let enc = ZigZagEncode32(v)
+		t.Assert(ZigZagDecode32(enc) == v, "i32 ZigZag roundtrip")
+	}
+	t.Assert(ZigZagEncode32(i32Min) == 4294967295u32)
+	t.Assert(ZigZagEncode32(i32Max) == 4294967294u32)
+	let i64Max = 9223372036854775807
+	let i64Min = -9223372036854775807 - 1
+	let i64Vals: List[I64] = [0, -1, 1, -2, 2, i64Max, i64Min, 32767, -32768]
+	for v in i64Vals {
+		let enc = ZigZagEncode64(v)
+		t.Equal(ZigZagDecode64(enc), v)
+	}
+	t.Assert(ZigZagEncode64(i64Min) == 0xFFFFFFFFFFFFFFFFu64)
+	t.Assert(ZigZagEncode64(i64Max) == 0xFFFFFFFFFFFFFFFEu64)
+	// Decode -> encode identity over boundary unsigned encodings.
+	t.Assert(ZigZagEncode32(ZigZagDecode32(4294967295u32)) == 4294967295u32)
+	t.Assert(ZigZagEncode64(ZigZagDecode64(0xFFFFFFFFFFFFFFFFu64)) == 0xFFFFFFFFFFFFFFFFu64)
+
+	// UTF-8 range validation: valid boundaries (NUL, 2/3/4-byte edges), checked bounds.
+	let validAll: List[U8] = [0x00u8, 0x41u8, 0x7Fu8, 0xC2u8, 0x80u8, 0xDFu8, 0xBFu8, 0xE0u8, 0xA0u8, 0x80u8, 0xEDu8, 0x9Fu8, 0xBFu8, 0xF0u8, 0x90u8, 0x80u8, 0x80u8, 0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8]
+	t.Assert(IsValidUtf8Range(validAll, 0, validAll.Len()), "valid UTF-8 boundary sequence")
+	t.Assert(IsValidUtf8Range(validAll, 0, 0), "empty range at start valid")
+	t.Assert(IsValidUtf8Range(validAll, validAll.Len(), validAll.Len()), "empty range at end valid")
+	t.Assert(!IsValidUtf8Range(validAll, -1, 1), "negative start must be false")
+	t.Assert(!IsValidUtf8Range(validAll, 2, 1), "inverted range must be false")
+	t.Assert(!IsValidUtf8Range(validAll, 0, validAll.Len() + 1), "oversized end must be false")
+
+	let tiny: List[U8] = [0x41u8, 0xC2u8, 0x80u8]
+	t.Assert(IsValidUtf8Range(tiny, 0, 3), "ASCII + 2-byte valid")
+	t.Assert(IsValidUtf8Range(tiny, 1, 3), "2-byte subrange valid")
+	t.Assert(!IsValidUtf8Range(tiny, 0, 2), "truncated 2-byte range rejected")
+	t.Assert(!IsValidUtf8Range(tiny, 1, 2), "split 2-byte sequence rejected")
+
+	let invalidSeqs: List[List[U8]] = [[0xC0u8, 0x80u8], [0xC1u8, 0xBFu8], [0xE0u8, 0x80u8, 0x80u8], [0xE0u8, 0x9Fu8, 0xBFu8], [0xEDu8, 0xA0u8, 0x80u8], [0xF0u8, 0x80u8, 0x80u8, 0x80u8], [0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8], [0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0xF5u8, 0x80u8, 0x80u8, 0x80u8], [0x80u8], [0xC2u8], [0xC2u8, 0x41u8], [0xE2u8, 0x82u8], [0xF0u8, 0x9Fu8, 0x98u8]]
+	for seq in invalidSeqs {
+		t.Assert(!IsValidUtf8Range(seq, 0, seq.Len()), "invalid UTF-8 sequence accepted: " + HexBytes(seq))
+	}
+
+	// Hex escapes in proto string defaults: upper/lower digits, one-digit escape, uppercase X.
+	let hexEscSrc = "syntax = \"proto2\"; message H { optional string a = 1 [default = \"\\x41\"]; optional string b = 2 [default = \"\\x4a\"]; optional string c = 3 [default = \"\\x4A\"]; optional string d = 4 [default = \"\\x9\"]; optional string e = 5 [default = \"\\x30\\x7e\"]; optional string f = 6 [default = \"\\X42\"]; }"
+	match ParseProto(hexEscSrc) {
+		.Ok(fd) => {
+			let fields = fd.messages[0].fields
+			t.Equal(fields[0].defaultValue, "A")
+			t.Equal(fields[1].defaultValue, "J")
+			t.Equal(fields[2].defaultValue, "J")
+			t.Equal(fields[3].defaultValue.Len(), 1)
+			t.Assert(fields[3].defaultValue.ByteAt(0) == 9u8, "one-digit hex escape \\x9 = TAB")
+			t.Equal(fields[4].defaultValue, "0~")
+			t.Equal(fields[5].defaultValue, "B")
+		}
+		.Err(e) => t.Fail("valid hex escapes failed: " + e.message)
+	}
+	match ParseProto("syntax = \"proto2\"; message M { optional string s = 1 [default = \"\\xG1\"]; }") {
+		.Ok(_) => t.Fail("invalid hex escape must fail")
+		.Err(e) => t.Assert(e.message.Contains("invalid hex escape"), "invalid hex escape error: " + e.message)
+	}
+
+	// Hex integer literals: mixed-case digits, uppercase 0X prefix, negative enum hex value.
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0xAbCd; }") {
+		.Ok(fd) => t.Equal(fd.messages[0].fields[0].number as I64, 43981)
+		.Err(e) => t.Fail("mixed-case hex field number failed: " + e.message)
+	}
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0X0001; }") {
+		.Ok(fd) => t.Equal(fd.messages[0].fields[0].number as I64, 1)
+		.Err(e) => t.Fail("uppercase 0X field number failed: " + e.message)
+	}
+	match ParseProto("syntax = \"proto2\"; enum E { ZERO = 0; NEG = -0x10; POS = 0X1f; }") {
+		.Ok(fd) => {
+			t.Equal(fd.enums[0].values[1].number as I64, -16)
+			t.Equal(fd.enums[0].values[2].number as I64, 31)
+		}
+		.Err(e) => t.Fail("hex enum values failed: " + e.message)
+	}
+	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0xG; }") {
+		.Ok(_) => t.Fail("invalid hex literal must fail")
+		.Err(e) => t.Assert(e.message.Contains("hexadecimal"), "invalid hex literal error: " + e.message)
+	}
 }

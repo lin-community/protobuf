@@ -1,5 +1,6 @@
 //! Pure-Lin Protocol Buffers (proto2/proto3) binary wire format codec.
 
+import bytes
 import core.mem
 
 /// Maximum valid protobuf field number (`2^29 - 1 = 536870911`).
@@ -192,26 +193,22 @@ pub fun DecodeTag(raw: U64) -> ProtoTag ! ProtoError {
 /// ZigZag-encodes a signed 32-bit integer (`sint32`) into an unsigned 32-bit integer.
 /// Maps `0 -> 0`, `-1 -> 1`, `1 -> 2`, `-2 -> 3`, `2147483647 -> 4294967294`, `-2147483648 -> 4294967295`.
 pub fun ZigZagEncode32(n: I32) -> U32 {
-	let mask = if n < 0 as I32 { 0xFFFFFFFFu32 } else { 0u32 }
-	n as U32 << 1u32 ^ mask
+	bytes.ZigZagEncode32(n)
 }
 
 /// ZigZag-decodes an unsigned 32-bit integer back into a signed 32-bit integer (`sint32`).
 pub fun ZigZagDecode32(u: U32) -> I32 {
-	let mask = if u & 1u32 != 0u32 { 0xFFFFFFFFu32 } else { 0u32 }
-	(u >> 1u32 ^ mask) as I32
+	bytes.ZigZagDecode32(u)
 }
 
 /// ZigZag-encodes a signed 64-bit integer (`sint64`) into an unsigned 64-bit integer.
 pub fun ZigZagEncode64(n: I64) -> U64 {
-	let mask = if n < 0 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
-	n as U64 << 1u64 ^ mask
+	bytes.ZigZagEncode64(n)
 }
 
 /// ZigZag-decodes an unsigned 64-bit integer back into a signed 64-bit integer (`sint64`).
 pub fun ZigZagDecode64(u: U64) -> I64 {
-	let mask = if u & 1u64 != 0u64 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
-	(u >> 1u64 ^ mask) as I64
+	bytes.ZigZagDecode64(u)
 }
 
 /// Reinterprets an IEEE-754 `F32` as its exact 32-bit unsigned integer bit pattern (zero FFI).
@@ -243,41 +240,11 @@ pub fun F64FromBits(bits: U64) -> F64 {
 }
 
 /// Validates RFC 3629 UTF-8 byte sequence within `data[start..end)`.
+///
+/// Delegates to `bytes.IsValidUtf8Range`, which uses checked bounds (`false` for
+/// negative start, inverted range, or `end > data.Len()`; empty in-bounds range is valid).
 pub fun IsValidUtf8Range(data: List[U8], start: I64, end: I64) -> Bool {
-	var i = start
-	for i < end {
-		let b0 = data[i]
-		if b0 < 0x80u8 {
-			i += 1
-		} else if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
-			if i + 1 >= end { return false }
-			let b1 = data[i + 1]
-			if b1 & 0xC0u8 != 0x80u8 { return false }
-			i += 2
-		} else if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
-			if i + 2 >= end { return false }
-			let b1 = data[i + 1]
-			let b2 = data[i + 2]
-			if b1 & 0xC0u8 != 0x80u8 || b2 & 0xC0u8 != 0x80u8 { return false }
-			if b0 == 0xE0u8 && b1 < 0xA0u8 { return false }
-			if b0 == 0xEDu8 && b1 >= 0xA0u8 { return false }
-			i += 3
-		} else if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
-			if i + 3 >= end { return false }
-			let b1 = data[i + 1]
-			let b2 = data[i + 2]
-			let b3 = data[i + 3]
-			if b1 & 0xC0u8 != 0x80u8 || b2 & 0xC0u8 != 0x80u8 || b3 & 0xC0u8 != 0x80u8 {
-				return false
-			}
-			if b0 == 0xF0u8 && b1 < 0x90u8 { return false }
-			if b0 == 0xF4u8 && b1 > 0x8Fu8 { return false }
-			i += 4
-		} else {
-			return false
-		}
-	}
-	true
+	bytes.IsValidUtf8Range(data, start, end)
 }
 
 // ============================================================================
