@@ -2,6 +2,10 @@
 
 import bytes
 
+// Matches the wire codec's DEFAULT_RECURSION_LIMIT; rejects hostile deeply nested schemas
+// before recursive message parsing can exhaust the native stack.
+const MAX_MESSAGE_NESTING_DEPTH: I64 = 100
+
 /// Protocol Buffers schema syntax version (`proto2` or `proto3`).
 pub enum ProtoSyntax {
 	Proto2
@@ -693,6 +697,7 @@ struct Parser {
 	pos: I64
 	syntax: ProtoSyntax
 	sawSyntax: Bool
+	depth: I64
 }
 
 def Parser {
@@ -703,6 +708,7 @@ def Parser {
 			pos: 0
 			syntax: .Proto2
 			sawSyntax: false
+			depth: 0
 		}
 	}
 
@@ -1205,6 +1211,10 @@ def Parser {
 	}
 
 	fun ParseMessageDecl(var self) -> MessageDescriptor ! ParseError {
+		if self.depth >= MAX_MESSAGE_NESTING_DEPTH {
+			return .Err(self.ErrAt(self.Cur(), "message nesting depth exceeds limit " + I64ToString(MAX_MESSAGE_NESTING_DEPTH)))
+		}
+		self.depth += 1
 		let start = try self.ExpectWord("message")
 		let nameTok = try self.ExpectIdent("message name")
 		_ = try self.ExpectKind(.LBrace, "'{'")
@@ -1331,6 +1341,7 @@ def Parser {
 		}
 
 		_ = try self.ExpectKind(.RBrace, "'}'")
+		self.depth -= 1
 		.Ok(MessageDescriptor{
 			name: nameTok.text
 			fields: fields

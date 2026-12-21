@@ -2248,3 +2248,284 @@ fun TestSharedBytesWrappersUtf8ZigZagHexEdges(t: ^testing.Test) {
 		.Err(e) => t.Assert(e.message.Contains("hexadecimal"), "invalid hex literal error: " + e.message)
 	}
 }
+
+@Test
+fun TestWriterBufferBatchPathsResetAndIndependence(t: ^testing.Test) {
+	// Payloads larger than the writer's initial capacity exercise Reserve/AppendSlice growth.
+	let payload: List[U8] = List[U8].WithCapacity(3000)
+	var pi = 0
+	for pi < 3000 {
+		payload.Push((pi * 13 + 7 & 0xFF) as U8)
+		pi += 1
+	}
+	let strSb = StringBuilder.New()
+	var si = 0
+	for si < 1300 {
+		strSb.AppendByte(b'a' + (si % 26) as U8)
+		si += 1
+	}
+	let longStr = strSb.Build()
+
+	var w = ProtoWriter.New()
+	w.WriteBytesField(1 as I32, payload)
+	w.WriteStringField(2 as I32, longStr)
+	w.WriteFixed32Field(3 as I32, 0x11223344u32)
+	w.WriteFixed64Field(4 as I32, 0x0102030405060708u64)
+	let wire = w.Bytes()
+	let wireLen = wire.Len()
+	t.Assert(wireLen > 4000, "expected large wire payload, got " + I64ToString(wireLen))
+
+	var r = ProtoReader.New(wire)
+	var decodedPayload: List[U8] = []
+	var decodedStr = ""
+	var decodedU32 = 0u32
+	var decodedU64 = 0u64
+	for !r.IsEof() {
+		let tag = match r.ReadTag() {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail("ReadTag failed: " + e.Message())
+				return
+			}
+		}
+		match tag.fieldNumber as I64 {
+			1 => {
+				decodedPayload = match r.ReadBytes() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail("ReadBytes failed: " + e.Message())
+						return
+					}
+				}
+			}
+			2 => {
+				decodedStr = match r.ReadString() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail("ReadString failed: " + e.Message())
+						return
+					}
+				}
+			}
+			3 => {
+				decodedU32 = match r.ReadFixed32() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail("ReadFixed32 failed: " + e.Message())
+						return
+					}
+				}
+			}
+			4 => {
+				decodedU64 = match r.ReadFixed64() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail("ReadFixed64 failed: " + e.Message())
+						return
+					}
+				}
+			}
+			_ => t.Fail("unexpected field " + I64ToString(tag.fieldNumber as I64))
+		}
+	}
+	t.Assert(BytesEq(decodedPayload, payload), "large bytes payload mismatch")
+	t.Equal(decodedStr, longStr)
+	t.Assert(decodedU32 == 0x11223344u32)
+	t.Assert(decodedU64 == 0x0102030405060708u64)
+
+	// Decoded bytes are independent from the source wire buffer.
+	wire[0] = 0xFFu8
+	t.Assert(BytesEq(decodedPayload, payload), "ReadBytes result must copy source bytes")
+	t.Equal(wireLen, wire.Len())
+
+	// Bytes() returns an independent copy, and Reset clears while keeping capacity reusable.
+	var copyCheck = w.Bytes()
+	copyCheck.Push(0xAAu8)
+	t.Equal(w.Len(), wireLen)
+	w.Reset()
+	t.Equal(w.Len(), 0)
+	t.Assert(w.Bytes().Len() == 0, "Reset must clear writer")
+	w.WriteInt32Field(1 as I32, 150 as I32)
+	t.Assert(BytesEq(w.Bytes(), [0x08u8, 0x96u8, 0x01u8]), "writer reuse after Reset")
+	t.Equal(wire.Len(), wireLen)
+
+	// Empty payload/string paths emit length-prefix 0 only.
+	let emptyBytes: List[U8] = []
+	var ew = ProtoWriter.New()
+	ew.WriteStringField(1 as I32, "")
+	ew.WriteBytesField(2 as I32, emptyBytes)
+	t.Assert(BytesEq(ew.Bytes(), [0x0Au8, 0x00u8, 0x12u8, 0x00u8]), "empty string/bytes field encoding")
+	var er = ProtoReader.New(ew.Bytes())
+	_ = match er.ReadTag() {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	let emptyStr = match er.ReadString() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(emptyStr, "")
+	_ = match er.ReadTag() {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	let emptyRead = match er.ReadBytes() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.Message())
+			return
+		}
+	}
+	t.Equal(emptyRead.Len(), 0)
+
+	// Packed varint writers compute exact lengths and round-trip negative/large values.
+	var pw = ProtoWriter.New()
+	pw.WritePackedInt32(1 as I32, [])
+	t.Equal(pw.Len(), 0)
+	let packed: List[I32] = [0 as I32, -1 as I32, 1 as I32, 300 as I32, -2147483648 as I32]
+	pw.WritePackedInt32(1 as I32, packed)
+	var pr = ProtoReader.New(pw.Bytes())
+	let ptag = match pr.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("packed tag: " + e.Message())
+			return
+		}
+	}
+	t.Assert(ptag.fieldNumber == 1 as I32 && ptag.wireType == .LengthDelimited)
+	let unpacked = match pr.ReadPackedInt32() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("packed decode: " + e.Message())
+			return
+		}
+	}
+	t.Equal(unpacked.Len(), packed.Len())
+	var pu = 0
+	for pu < unpacked.Len() {
+		t.Assert(unpacked[pu] == packed[pu], "packed int32 mismatch at " + I64ToString(pu as I64))
+		pu += 1
+	}
+	// Fixed32/fixed64 encoders emit exact little-endian bytes via AppendSlice.
+	var fw = ProtoWriter.New()
+	fw.WriteFixed32(0x11223344u32)
+	fw.WriteFixed64(0x0102030405060708u64)
+	t.Assert(BytesEq(fw.Bytes(), [0x44u8, 0x33u8, 0x22u8, 0x11u8, 0x08u8, 0x07u8, 0x06u8, 0x05u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8]), "little-endian fixed encoding")
+}
+
+@Test
+fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
+	// Length-delimited submessage nesting beyond default limit fails cleanly (no stack overflow).
+	var nested: List[U8] = [0x08u8, 0x01u8]
+	let wireDepth = DEFAULT_RECURSION_LIMIT + 50
+	var wi: I64 = 0
+	for wi < wireDepth {
+		var nw = ProtoWriter.New()
+		nw.WriteMessageField(1 as I32, nested)
+		nested = nw.Bytes()
+		wi += 1
+	}
+	var cur = ProtoReader.New(nested)
+	var hitLimit = false
+	var levels: I64 = 0
+	for {
+		let tag = match cur.ReadTag() {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail("unexpected ReadTag error at level " + I64ToString(levels) + ": " + e.Message())
+				return
+			}
+		}
+		t.Assert(tag.fieldNumber == 1 as I32 && tag.wireType == .LengthDelimited, "unexpected nested wire tag")
+		match cur.ReadSubReader() {
+			.Ok(next) => {
+				cur = next
+				levels += 1
+			}
+			.Err(e) => {
+				hitLimit = match e {
+					.RecursionLimitExceeded => true
+					_ => false
+				}
+				break
+			}
+		}
+	}
+	t.Assert(hitLimit, "deep wire nesting must hit RecursionLimitExceeded")
+	t.Equal(levels, DEFAULT_RECURSION_LIMIT)
+
+	// Deeply nested proto2 groups via unknown-field skipping also fail cleanly.
+	var gw = ProtoWriter.New()
+	let groupDepth = DEFAULT_RECURSION_LIMIT + 20
+	var gi: I64 = 0
+	for gi < groupDepth {
+		gw.WriteTag(1 as I32, .StartGroup)
+		gi += 1
+	}
+	var gj: I64 = 0
+	for gj < groupDepth {
+		gw.WriteTag(1 as I32, .EndGroup)
+		gj += 1
+	}
+	var gr = ProtoReader.New(gw.Bytes())
+	let gtag = match gr.ReadTag() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("group tag: " + e.Message())
+			return
+		}
+	}
+	match gr.SkipField(gtag.wireType) {
+		.Ok(_) => t.Fail("deep group nesting must be rejected")
+		.Err(e) => t.Assert(match e {
+			.RecursionLimitExceeded => true
+			_ => false
+		}, "expected RecursionLimitExceeded for deep groups, got " + e.Message())
+	}
+
+	// Deeply nested .proto messages are rejected by the parser before recursive descent overflows.
+	let sb = StringBuilder.New()
+	sb.Append("syntax = \"proto3\";")
+	let schemaDepth = 150
+	var mi = 0
+	for mi < schemaDepth {
+		sb.Append("message M" + I64ToString(mi as I64) + " {")
+		mi += 1
+	}
+	var mj = 0
+	for mj < schemaDepth {
+		sb.Append("}")
+		mj += 1
+	}
+	match ParseProto(sb.Build()) {
+		.Ok(_) => t.Fail("deeply nested schema must be rejected")
+		.Err(e) => t.Assert(e.message.Contains("nesting depth"), "expected nesting depth diagnostic, got: " + e.message)
+	}
+
+	// Moderately nested schemas below the limit still parse normally.
+	let okSb = StringBuilder.New()
+	okSb.Append("syntax = \"proto3\";")
+	var oi = 0
+	for oi < 12 {
+		okSb.Append("message N" + I64ToString(oi as I64) + " {")
+		oi += 1
+	}
+	var oj = 0
+	for oj < 12 {
+		okSb.Append("}")
+		oj += 1
+	}
+	match ParseProto(okSb.Build()) {
+		.Ok(fd) => t.Equal(fd.messages.Len(), 1)
+		.Err(e) => t.Fail("valid nested schema failed: " + e.message)
+	}
+}

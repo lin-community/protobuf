@@ -15,6 +15,20 @@ pub const RESERVED_RANGE_END: I32 = 19999 as I32
 /// Default maximum nesting depth for length-delimited submessages and groups.
 pub const DEFAULT_RECURSION_LIMIT: I64 = 100
 
+// Initial capacity for new writers; avoids the first few buffer growths for small messages.
+const INITIAL_WRITER_CAPACITY: I64 = 16
+
+/// Returns the number of bytes required to encode `val` as a base-128 varint.
+fun VarintEncodedLen(val: U64) -> I64 {
+	var v = val
+	var n: I64 = 1
+	for v >= 0x80u64 {
+		v = v >> 7u64
+		n += 1
+	}
+	n
+}
+
 /// Wire type code for variable-length integers (`int32`, `int64`, `uint32`, `uint64`, `sint32`, `sint64`, `bool`, `enum`).
 pub const WIRE_VARINT: U32 = 0u32
 
@@ -281,7 +295,7 @@ pub struct ProtoWriter {
 def ProtoWriter {
 	/// Creates a new empty `ProtoWriter`.
 	pub fun New() -> ProtoWriter {
-		ProtoWriter{ buf: [] }
+		ProtoWriter{ buf: List[U8].WithCapacity(INITIAL_WRITER_CAPACITY) }
 	}
 
 	/// Returns the number of bytes written so far.
@@ -293,22 +307,14 @@ def ProtoWriter {
 	/// Clears all written bytes while keeping the writer reusable.
 
 	pub fun Reset(var self) {
-		self.buf = []
+		self.buf.Clear()
 	}
 
 	/// Returns a copy of the encoded bytes accumulated in this writer.
-	///
-	/// WORKAROUND(lin): std `List[T]` has no bulk copy/append API yet
-	/// (`LIN_ISSUES.md` ISSUE-019), so this copies bytewise with a direct loop.
 
 	pub fun Bytes(self) -> List[U8] {
-		let out: List[U8] = []
-		let n = self.buf.Len()
-		var i: I64 = 0
-		for i < n {
-			out.Push(self.buf[i])
-			i += 1
-		}
+		let out: List[U8] = List[U8].WithCapacity(self.buf.Len())
+		out.AppendAll(self.buf)
 		out
 	}
 
@@ -368,10 +374,8 @@ def ProtoWriter {
 	/// Appends a 32-bit little-endian `fixed32` integer.
 
 	pub fun WriteFixed32(var self, val: U32) {
-		self.buf.Push((val & 0xFFu32) as U8)
-		self.buf.Push((val >> 8u32 & 0xFFu32) as U8)
-		self.buf.Push((val >> 16u32 & 0xFFu32) as U8)
-		self.buf.Push((val >> 24u32 & 0xFFu32) as U8)
+		let b: Array[U8, 4] = [(val & 0xFFu32) as U8, (val >> 8u32 & 0xFFu32) as U8, (val >> 16u32 & 0xFFu32) as U8, (val >> 24u32 & 0xFFu32) as U8]
+		self.buf.AppendSlice(b.AsSlice())
 	}
 
 	/// Appends a signed 32-bit little-endian `sfixed32` integer.
@@ -383,14 +387,8 @@ def ProtoWriter {
 	/// Appends a 64-bit little-endian `fixed64` integer.
 
 	pub fun WriteFixed64(var self, val: U64) {
-		self.buf.Push((val & 0xFFu64) as U8)
-		self.buf.Push((val >> 8u64 & 0xFFu64) as U8)
-		self.buf.Push((val >> 16u64 & 0xFFu64) as U8)
-		self.buf.Push((val >> 24u64 & 0xFFu64) as U8)
-		self.buf.Push((val >> 32u64 & 0xFFu64) as U8)
-		self.buf.Push((val >> 40u64 & 0xFFu64) as U8)
-		self.buf.Push((val >> 48u64 & 0xFFu64) as U8)
-		self.buf.Push((val >> 56u64 & 0xFFu64) as U8)
+		let b: Array[U8, 8] = [(val & 0xFFu64) as U8, (val >> 8u64 & 0xFFu64) as U8, (val >> 16u64 & 0xFFu64) as U8, (val >> 24u64 & 0xFFu64) as U8, (val >> 32u64 & 0xFFu64) as U8, (val >> 40u64 & 0xFFu64) as U8, (val >> 48u64 & 0xFFu64) as U8, (val >> 56u64 & 0xFFu64) as U8]
+		self.buf.AppendSlice(b.AsSlice())
 	}
 
 	/// Appends a signed 64-bit little-endian `sfixed64` integer.
@@ -434,16 +432,12 @@ def ProtoWriter {
 	}
 
 	/// Appends raw bytes without a length prefix.
-	///
-	/// WORKAROUND(lin): see `LIN_ISSUES.md` ISSUE-019 (no std `List[T]` bulk append).
 
 	pub fun WriteRawBytes(var self, data: List[U8]) {
 		let n = data.Len()
-		var i: I64 = 0
-		for i < n {
-			self.buf.Push(data[i])
-			i += 1
-		}
+		if n == 0 { return }
+		self.buf.Reserve(n)
+		self.buf.AppendSlice(data[0..n])
 	}
 
 	/// Appends a length-delimited byte slice (varint length followed by payload bytes).
@@ -458,11 +452,9 @@ def ProtoWriter {
 	pub fun WriteString(var self, s: String) {
 		let n = s.Len()
 		self.WriteVarint(n as U64)
-		var i = 0
-		for i < n {
-			self.buf.Push(s.ByteAt(i))
-			i += 1
-		}
+		if n == 0 { return }
+		self.buf.Reserve(n)
+		self.buf.AppendSlice(s.Bytes())
 	}
 
 	/// Appends an already-encoded submessage payload with its varint length prefix.
@@ -602,48 +594,64 @@ def ProtoWriter {
 
 	pub fun WritePackedVarint(var self, fieldNum: I32, vals: List[U64]) {
 		if vals.Len() == 0 { return }
-		var tmp = ProtoWriter.New()
+		var total: I64 = 0
 		for v in vals {
-			tmp.WriteVarint(v)
+			total += VarintEncodedLen(v)
 		}
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(tmp.buf)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteVarint(v)
+		}
 	}
 
 	/// Writes a packed repeated `int32` field (no-op if `vals` is empty).
 
 	pub fun WritePackedInt32(var self, fieldNum: I32, vals: List[I32]) {
 		if vals.Len() == 0 { return }
-		var tmp = ProtoWriter.New()
+		var total: I64 = 0
 		for v in vals {
-			tmp.WriteInt32(v)
+			total += VarintEncodedLen(v as I64 as U64)
 		}
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(tmp.buf)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteInt32(v)
+		}
 	}
 
 	/// Writes a packed repeated `int64` field (no-op if `vals` is empty).
 
 	pub fun WritePackedInt64(var self, fieldNum: I32, vals: List[I64]) {
 		if vals.Len() == 0 { return }
-		var tmp = ProtoWriter.New()
+		var total: I64 = 0
 		for v in vals {
-			tmp.WriteInt64(v)
+			total += VarintEncodedLen(v as U64)
 		}
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(tmp.buf)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteInt64(v)
+		}
 	}
 
 	/// Writes a packed repeated `uint32` field (no-op if `vals` is empty).
 
 	pub fun WritePackedUInt32(var self, fieldNum: I32, vals: List[U32]) {
 		if vals.Len() == 0 { return }
-		var tmp = ProtoWriter.New()
+		var total: I64 = 0
 		for v in vals {
-			tmp.WriteUInt32(v)
+			total += VarintEncodedLen(v as U64)
 		}
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(tmp.buf)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteUInt32(v)
+		}
 	}
 
 	/// Writes a packed repeated `uint64` field (no-op if `vals` is empty).
@@ -656,24 +664,32 @@ def ProtoWriter {
 
 	pub fun WritePackedSInt32(var self, fieldNum: I32, vals: List[I32]) {
 		if vals.Len() == 0 { return }
-		var tmp = ProtoWriter.New()
+		var total: I64 = 0
 		for v in vals {
-			tmp.WriteSInt32(v)
+			total += VarintEncodedLen(ZigZagEncode32(v) as U64)
 		}
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(tmp.buf)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteSInt32(v)
+		}
 	}
 
 	/// Writes a packed repeated `sint64` field (no-op if `vals` is empty).
 
 	pub fun WritePackedSInt64(var self, fieldNum: I32, vals: List[I64]) {
 		if vals.Len() == 0 { return }
-		var tmp = ProtoWriter.New()
+		var total: I64 = 0
 		for v in vals {
-			tmp.WriteSInt64(v)
+			total += VarintEncodedLen(ZigZagEncode64(v))
 		}
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(tmp.buf)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteSInt64(v)
+		}
 	}
 
 	/// Writes a packed repeated `bool` field (no-op if `vals` is empty).
@@ -682,6 +698,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint(vals.Len() as U64)
+		self.buf.Reserve(vals.Len())
 		for v in vals {
 			self.WriteBool(v)
 		}
@@ -693,6 +710,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint((vals.Len() * 4) as U64)
+		self.buf.Reserve(vals.Len() * 4)
 		for v in vals {
 			self.WriteFixed32(v)
 		}
@@ -704,6 +722,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint((vals.Len() * 4) as U64)
+		self.buf.Reserve(vals.Len() * 4)
 		for v in vals {
 			self.WriteSFixed32(v)
 		}
@@ -715,6 +734,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint((vals.Len() * 8) as U64)
+		self.buf.Reserve(vals.Len() * 8)
 		for v in vals {
 			self.WriteFixed64(v)
 		}
@@ -726,6 +746,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint((vals.Len() * 8) as U64)
+		self.buf.Reserve(vals.Len() * 8)
 		for v in vals {
 			self.WriteSFixed64(v)
 		}
@@ -737,6 +758,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint((vals.Len() * 4) as U64)
+		self.buf.Reserve(vals.Len() * 4)
 		for v in vals {
 			self.WriteFloat(v)
 		}
@@ -748,6 +770,7 @@ def ProtoWriter {
 		if vals.Len() == 0 { return }
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint((vals.Len() * 8) as U64)
+		self.buf.Reserve(vals.Len() * 8)
 		for v in vals {
 			self.WriteDouble(v)
 		}
@@ -987,18 +1010,15 @@ def ProtoReader {
 	}
 
 	/// Reads a length-delimited `bytes` payload.
-	///
-	/// WORKAROUND(lin): see `LIN_ISSUES.md` ISSUE-019 (no std `List[T]` bulk append/prealloc).
 
 	pub fun ReadBytes(var self) -> List[U8] ! ProtoError {
 		let len = try self.ReadLengthPrefix()
-		let out: List[U8] = []
-		var i = 0
-		for i < len {
-			out.Push(self.data[self.pos + i])
-			i += 1
+		let start = self.pos
+		let out: List[U8] = List[U8].WithCapacity(len)
+		if len > 0 {
+			out.AppendSlice(self.data[start..start + len])
 		}
-		self.pos += len
+		self.pos = start + len
 		.Ok(out)
 	}
 
@@ -1009,14 +1029,9 @@ def ProtoReader {
 		let start = self.pos
 		let finish = start + len
 		if !IsValidUtf8Range(self.data, start, finish) { return .Err(.InvalidUtf8) }
-		let sb = StringBuilder.New()
-		var i = start
-		for i < finish {
-			sb.AppendByte(self.data[i])
-			i += 1
-		}
+		let out = if len == 0 { "" } else { String.FromBytes(self.data[start..finish]) }
 		self.pos = finish
-		.Ok(sb.Build())
+		.Ok(out)
 	}
 
 	/// Reads a length-delimited submessage payload as a zero-copy bounded child `ProtoReader`
@@ -1054,13 +1069,27 @@ def ProtoReader {
 		})
 	}
 
+	/// Estimates the item count of a packed varint payload for list preallocation.
+	/// Counts varint terminator bytes; malformed/truncated inputs simply grow on demand.
+	fun CountPackedVarintItems(self) -> I64 {
+		var count: I64 = 0
+		var i = self.pos
+		for i < self.end {
+			if self.data[i] & 0x80u8 == 0u8 {
+				count += 1
+			}
+			i += 1
+		}
+		count
+	}
+
 	// --- Packed Repeated Field Readers ---
 
 	/// Reads a length-delimited packed sequence of unsigned 64-bit varints.
 
 	pub fun ReadPackedVarint(var self) -> List[U64] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[U64] = []
+		let out: List[U64] = List[U64].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadVarint())
 		}
@@ -1071,7 +1100,7 @@ def ProtoReader {
 
 	pub fun ReadPackedInt32(var self) -> List[I32] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[I32] = []
+		let out: List[I32] = List[I32].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadInt32())
 		}
@@ -1082,7 +1111,7 @@ def ProtoReader {
 
 	pub fun ReadPackedInt64(var self) -> List[I64] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[I64] = []
+		let out: List[I64] = List[I64].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadInt64())
 		}
@@ -1093,7 +1122,7 @@ def ProtoReader {
 
 	pub fun ReadPackedUInt32(var self) -> List[U32] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[U32] = []
+		let out: List[U32] = List[U32].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadUInt32())
 		}
@@ -1110,7 +1139,7 @@ def ProtoReader {
 
 	pub fun ReadPackedSInt32(var self) -> List[I32] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[I32] = []
+		let out: List[I32] = List[I32].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSInt32())
 		}
@@ -1121,7 +1150,7 @@ def ProtoReader {
 
 	pub fun ReadPackedSInt64(var self) -> List[I64] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[I64] = []
+		let out: List[I64] = List[I64].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSInt64())
 		}
@@ -1132,7 +1161,7 @@ def ProtoReader {
 
 	pub fun ReadPackedBool(var self) -> List[Bool] ! ProtoError {
 		var sub = try self.ReadPackedReader()
-		let out: List[Bool] = []
+		let out: List[Bool] = List[Bool].WithCapacity(sub.CountPackedVarintItems())
 		for !sub.IsEof() {
 			out.Push(try sub.ReadBool())
 		}
@@ -1144,7 +1173,7 @@ def ProtoReader {
 	pub fun ReadPackedFixed32(var self) -> List[U32] ! ProtoError {
 		var sub = try self.ReadPackedReader()
 		if sub.Remaining() % 4 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
-		let out: List[U32] = []
+		let out: List[U32] = List[U32].WithCapacity(sub.Remaining() / 4)
 		for !sub.IsEof() {
 			out.Push(try sub.ReadFixed32())
 		}
@@ -1156,7 +1185,7 @@ def ProtoReader {
 	pub fun ReadPackedSFixed32(var self) -> List[I32] ! ProtoError {
 		var sub = try self.ReadPackedReader()
 		if sub.Remaining() % 4 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
-		let out: List[I32] = []
+		let out: List[I32] = List[I32].WithCapacity(sub.Remaining() / 4)
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSFixed32())
 		}
@@ -1168,7 +1197,7 @@ def ProtoReader {
 	pub fun ReadPackedFixed64(var self) -> List[U64] ! ProtoError {
 		var sub = try self.ReadPackedReader()
 		if sub.Remaining() % 8 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
-		let out: List[U64] = []
+		let out: List[U64] = List[U64].WithCapacity(sub.Remaining() / 8)
 		for !sub.IsEof() {
 			out.Push(try sub.ReadFixed64())
 		}
@@ -1180,7 +1209,7 @@ def ProtoReader {
 	pub fun ReadPackedSFixed64(var self) -> List[I64] ! ProtoError {
 		var sub = try self.ReadPackedReader()
 		if sub.Remaining() % 8 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
-		let out: List[I64] = []
+		let out: List[I64] = List[I64].WithCapacity(sub.Remaining() / 8)
 		for !sub.IsEof() {
 			out.Push(try sub.ReadSFixed64())
 		}
@@ -1192,7 +1221,7 @@ def ProtoReader {
 	pub fun ReadPackedFloat(var self) -> List[F32] ! ProtoError {
 		var sub = try self.ReadPackedReader()
 		if sub.Remaining() % 4 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
-		let out: List[F32] = []
+		let out: List[F32] = List[F32].WithCapacity(sub.Remaining() / 4)
 		for !sub.IsEof() {
 			out.Push(try sub.ReadFloat())
 		}
@@ -1204,7 +1233,7 @@ def ProtoReader {
 	pub fun ReadPackedDouble(var self) -> List[F64] ! ProtoError {
 		var sub = try self.ReadPackedReader()
 		if sub.Remaining() % 8 != 0 { return .Err(.InvalidLength(sub.Remaining())) }
-		let out: List[F64] = []
+		let out: List[F64] = List[F64].WithCapacity(sub.Remaining() / 8)
 		for !sub.IsEof() {
 			out.Push(try sub.ReadDouble())
 		}
@@ -1294,10 +1323,10 @@ def ProtoReader {
 		let finish = self.pos
 		var w = ProtoWriter.New()
 		w.WriteTag(tag.fieldNumber, tag.wireType)
-		var i = start
-		for i < finish {
-			w.buf.Push(self.data[i])
-			i += 1
+		let n = finish - start
+		if n > 0 {
+			w.buf.Reserve(n)
+			w.buf.AppendSlice(self.data[start..finish])
 		}
 		.Ok(w.buf)
 	}
