@@ -1751,10 +1751,22 @@ def SchemaRegistry {
 			order: order
 		}
 		let normalizedSources: Map[String, String] = [:]
+		let sourceKeys: Map[String, String] = [:]
 		let keys = files.Keys()
 		keys.Sort()
 		for key in keys {
-			normalizedSources.Set(NormalizeProtoPath(key), files.GetOr(key, ""))
+			let norm = NormalizeProtoPath(key)
+			if normalizedSources.Has(norm) {
+				let existing = sourceKeys.GetOr(norm, "")
+				return .Err(ParseError{
+					file: key
+					line: 1
+					col: 1
+					message: "conflicting proto paths normalize to '" + norm + "': '" + existing + "' and '" + key + "'"
+				})
+			}
+			sourceKeys.Set(norm, key)
+			normalizedSources.Set(norm, files.GetOr(key, ""))
 		}
 		let norms = normalizedSources.Keys()
 		norms.Sort()

@@ -2706,6 +2706,56 @@ fun TestMultiFileDisambiguatesSameTypeNameAcrossPackages(t: ^testing.Test) {
 }
 
 @Test
+fun TestMultiFileRejectsNormalizedPathCollisions(t: ^testing.Test) {
+	let slashFiles: Map[String, String] = [:]
+	slashFiles.Set("./a.proto", "syntax = \"proto3\";\npackage first;\nmessage A { int32 id = 1; }\n")
+	slashFiles.Set("a.proto", "syntax = \"proto3\";\npackage second;\nmessage A { string name = 1; }\n")
+	match GenerateFromFiles(slashFiles, "a.proto") {
+		.Ok(_) => t.Fail("normalized path collision ./a.proto vs a.proto must error")
+		.Err(e) => {
+			t.Assert(e.message.Contains("normalize"), "collision error should mention normalization: " + e.message)
+			t.Assert(e.message.Contains("./a.proto") && e.message.Contains("a.proto"), "collision error should name both conflicting files: " + e.message)
+		}
+	}
+
+	let backslashFiles: Map[String, String] = [:]
+	backslashFiles.Set("dir\\a.proto", "syntax = \"proto3\";\npackage first;\nmessage A { int32 id = 1; }\n")
+	backslashFiles.Set("dir/a.proto", "syntax = \"proto3\";\npackage second;\nmessage A { string name = 1; }\n")
+	match GenerateFromFiles(backslashFiles, "dir/a.proto") {
+		.Ok(_) => t.Fail("normalized path collision dir\\a.proto vs dir/a.proto must error")
+		.Err(e) => {
+			t.Assert(e.message.Contains("normalize"), "backslash collision error should mention normalization: " + e.message)
+			t.Assert(e.message.Contains("dir\\a.proto") && e.message.Contains("dir/a.proto"), "backslash collision error should name both conflicting files: " + e.message)
+		}
+	}
+}
+
+@Test
+fun TestMultiFileDiamondImportEmitsSharedDependencyOnce(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("d.proto", "syntax = \"proto3\";\npackage shared;\nmessage D { int32 id = 1; }\n")
+	files.Set("b.proto", "syntax = \"proto3\";\npackage branch;\nimport \"d.proto\";\nmessage B { shared.D d = 1; }\n")
+	files.Set("c.proto", "syntax = \"proto3\";\npackage branch;\nimport \"d.proto\";\nmessage C { shared.D d = 1; }\n")
+	files.Set("a.proto", "syntax = \"proto3\";\npackage root;\nimport \"b.proto\";\nimport \"c.proto\";\nmessage A { branch.B b = 1; branch.C c = 2; }\n")
+	let code = match GenerateFromFiles(files, "a.proto") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("diamond import codegen failed: " + e.Format())
+			return
+		}
+	}
+	t.Assert(code.Contains("pub struct D"), "shared diamond dependency declaration")
+	t.Equal(code.Split("pub struct D").Len() - 1, 1, "shared diamond dependency must be emitted exactly once")
+	t.Assert(code.Contains("pub b: ?B = .None"), "branch B field type")
+	t.Assert(code.Contains("pub c: ?C = .None"), "branch C field type")
+	t.Assert(code.Contains("pub d: ?D = .None"), "shared D field type in branches")
+	t.Assert(code.IndexOf("pub struct D") < code.IndexOf("pub struct B"), "D must precede B")
+	t.Assert(code.IndexOf("pub struct D") < code.IndexOf("pub struct C"), "D must precede C")
+	t.Assert(code.IndexOf("pub struct B") < code.IndexOf("pub struct A"), "B must precede A")
+	t.Assert(code.IndexOf("pub struct C") < code.IndexOf("pub struct A"), "C must precede A")
+}
+
+@Test
 fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
 	let linBin = FindLocalLinBinary()
 	let pbDir = FindLocalProtobufDir()
