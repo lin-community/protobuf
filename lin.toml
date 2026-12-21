@@ -1,7 +1,7 @@
 [package]
 name = "protobuf"
-version = "0.1.1"
-lin = ">=0.19.1"
+version = "0.1.2"
+lin = ">=0.19.2"
 entry = "src"
 description = "Pure-Lin Protocol Buffers (proto2/proto3) binary wire codec, .proto schema parser, and std.gen source code generator."
 description_zh = "纯 Lin 实现的 Protocol Buffers（proto2/proto3）二进制线协议编解码器、.proto 模式解析器与 std.gen 代码生成器。"
