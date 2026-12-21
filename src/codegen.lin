@@ -13,6 +13,10 @@ pub struct CodegenOptions {
 	pub emitBanner: Bool = true
 	/// When `true`, sorts sortable `map<K, V>` keys during encoding for deterministic wire output.
 	pub sortMapKeys: Bool = true
+	/// When `true`, `GenerateFromFiles` auto-provides minimal `google.protobuf` Well-Known Type
+	/// definitions (`Timestamp`, `Duration`, `Empty`, `Any`) for imported `google/protobuf/*.proto`
+	/// files not supplied in the input map.
+	pub includeWellKnownTypes: Bool = true
 }
 
 def CodegenOptions {
@@ -258,6 +262,7 @@ struct ResolvedType {
 
 struct GenContext {
 	fd: FileDescriptor
+	allFds: List[FileDescriptor]
 	opts: CodegenOptions
 	pbPrefix: String
 	enumLinNames: Map[String, String]
@@ -270,10 +275,16 @@ struct GenContext {
 
 def GenContext {
 	fun New(fd: FileDescriptor, opts: CodegenOptions) -> GenContext {
+		let fds: List[FileDescriptor] = [fd]
+		GenContext.NewWithFiles(fd, fds, opts)
+	}
+
+	fun NewWithFiles(entryFd: FileDescriptor, allFds: List[FileDescriptor], opts: CodegenOptions) -> GenContext {
 		let alias = ImportAliasOf(opts.protobufImport)
 		let pbPrefix = if alias.Len() > 0 { alias + "." } else { "" }
 		var ctx = GenContext{
-			fd: fd
+			fd: entryFd
+			allFds: allFds
 			opts: opts
 			pbPrefix: pbPrefix
 			enumLinNames: [:]
@@ -284,6 +295,7 @@ def GenContext {
 			w: CodeBuf.New()
 		}
 		ctx.RegisterAllTypes()
+		ctx.FinalizeLinNames()
 		ctx
 	}
 
@@ -310,25 +322,94 @@ def GenContext {
 		}
 	}
 
-	fun RegisterAllTypes(var self) {
-		for en in self.fd.enums {
-			self.RegisterEnum("", "", en)
+	fun RegisterFile(var self, fd: FileDescriptor) {
+		let pkg = fd.packageName
+		for en in fd.enums {
+			self.RegisterEnum(pkg, "", en)
 		}
-		for msg in self.fd.messages {
-			self.RegisterMessage("", "", msg)
+		for msg in fd.messages {
+			self.RegisterMessage(pkg, "", msg)
 		}
 	}
 
-	fun StripPkgPrefix(self, raw: String) -> String {
-		var s = raw
-		if s.StartsWith(".") {
-			s = s.Slice(1, s.Len())
+	fun RegisterAllTypes(var self) {
+		for fd in self.allFds {
+			self.RegisterFile(fd)
 		}
-		if self.fd.packageName.Len() > 0 {
-			let pfx = self.fd.packageName + "."
-			if s.StartsWith(pfx) { return s.Slice(pfx.Len(), s.Len()) }
+	}
+
+	fun FinalizeLinNames(var self) {
+		let enumKeys = self.enumLinNames.Keys()
+		let msgKeys = self.msgLinNames.Keys()
+		let counts: Map[String, I64] = [:]
+		for k in enumKeys {
+			let n = self.enumLinNames.GetOr(k, "")
+			counts.Set(n, counts.GetOr(n, 0) + 1)
 		}
-		s
+		for k in msgKeys {
+			let n = self.msgLinNames.GetOr(k, "")
+			counts.Set(n, counts.GetOr(n, 0) + 1)
+		}
+		let used: Set[String] = []
+		for k in enumKeys {
+			let n = self.enumLinNames.GetOr(k, "")
+			if counts.GetOr(n, 0) == 1 {
+				used.Add(n)
+			}
+		}
+		for k in msgKeys {
+			let n = self.msgLinNames.GetOr(k, "")
+			if counts.GetOr(n, 0) == 1 {
+				used.Add(n)
+			}
+		}
+		enumKeys.Sort()
+		for k in enumKeys {
+			let n = self.enumLinNames.GetOr(k, "")
+			if counts.GetOr(n, 0) > 1 {
+				let next = ComputeUniqueLinName(QualifiedLinName(k), used)
+				self.enumLinNames.Set(k, next)
+				used.Add(next)
+			}
+		}
+		msgKeys.Sort()
+		for k in msgKeys {
+			let n = self.msgLinNames.GetOr(k, "")
+			if counts.GetOr(n, 0) > 1 {
+				let next = ComputeUniqueLinName(QualifiedLinName(k), used)
+				self.msgLinNames.Set(k, next)
+				used.Add(next)
+			}
+		}
+	}
+
+	fun FullProtoName(self, scope: List[String]) -> String {
+		let pkg = self.fd.packageName
+		let joined = JoinScope(scope)
+		if pkg.Len() == 0 { return joined }
+		if joined.Len() == 0 { return pkg }
+		pkg + "." + joined
+	}
+
+	fun ScopePrefix(self, scope: List[String], depth: I64) -> String {
+		let pkg = self.fd.packageName
+		let sb = StringBuilder.New()
+		var has = false
+		if pkg.Len() > 0 {
+			sb.Append(pkg)
+			has = true
+		}
+		var i = 0
+		for i < depth {
+			if has {
+				sb.Append(".")
+			} else {
+				has = true
+			}
+			sb.Append(scope[i])
+			i += 1
+		}
+		sb.Build()
 	}
 
 	fun TryLookupGlobal(self, key: String) -> ?ResolvedType {
@@ -363,40 +444,30 @@ def GenContext {
 
 		// Leading '.' forces global lookup.
 		if rawType.StartsWith(".") {
-			let stripped = self.StripPkgPrefix(rawType)
-			if let .Some(r) = self.TryLookupGlobal(stripped) {
+			let key = rawType.Slice(1, rawType.Len())
+			if let .Some(r) = self.TryLookupGlobal(key) {
 				return .Some(r)
 			}
 			return .None
 		}
 
-		// Walk scopes from innermost to outermost.
+		// Walk the current package + message scopes from innermost to outermost.
 		var depth = scope.Len()
-		for depth > 0 {
-			let sb = StringBuilder.New()
-			var i = 0
-			for i < depth {
-				if i > 0 {
-					sb.Append(".")
-				}
-				sb.Append(scope[i])
-				i += 1
-			}
-			sb.Append(".")
-			sb.Append(rawType)
-			if let .Some(r) = self.TryLookupGlobal(sb.Build()) {
+		var running = true
+		for running {
+			let prefix = self.ScopePrefix(scope, depth)
+			let candidate = if prefix.Len() > 0 { prefix + "." + rawType } else { rawType }
+			if let .Some(r) = self.TryLookupGlobal(candidate) {
 				return .Some(r)
 			}
-			depth -= 1
+			if depth == 0 {
+				running = false
+			} else {
+				depth -= 1
+			}
 		}
 		if let .Some(r) = self.TryLookupGlobal(rawType) {
 			return .Some(r)
-		}
-		let stripped = self.StripPkgPrefix(rawType)
-		if stripped != rawType {
-			if let .Some(r) = self.TryLookupGlobal(stripped) {
-				return .Some(r)
-			}
 		}
 		.None
 	}
@@ -449,17 +520,20 @@ def GenContext {
 		.Ok(.())
 	}
 
-	fun ValidateAllTypes(self) -> Unit ! ParseError {
+	fun ValidateAllTypes(var self) -> Unit ! ParseError {
 		let empty: List[String] = []
-		for msg in self.fd.messages {
-			try self.ValidateMessageTypes(empty, msg)
+		for fd in self.allFds {
+			self.fd = fd
+			for msg in fd.messages {
+				try self.ValidateMessageTypes(empty, msg)
+			}
 		}
 		.Ok(.())
 	}
 
 	fun CollectMsgDepsRec(var self, scope: List[String], msg: MessageDescriptor) {
 		let curScope = AppendScope(scope, msg.name)
-		let curFull = JoinScope(curScope)
+		let curFull = self.FullProtoName(curScope)
 		let curLin = self.msgLinNames.GetOr(curFull, ToPascalCase(msg.name))
 		let deps: List[String] = []
 		for f in msg.fields {
@@ -486,8 +560,11 @@ def GenContext {
 
 	fun BuildMsgDependencyGraph(var self) {
 		let empty: List[String] = []
-		for msg in self.fd.messages {
-			self.CollectMsgDepsRec(empty, msg)
+		for fd in self.allFds {
+			self.fd = fd
+			for msg in fd.messages {
+				self.CollectMsgDepsRec(empty, msg)
+			}
 		}
 	}
 
@@ -510,8 +587,10 @@ def GenContext {
 
 	// --- Emit Enum ---
 
-	fun EmitEnum(var self, linPrefix: String, en: EnumDescriptor) {
-		let linName = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(en.name) } else { ToPascalCase(en.name) }
+	fun EmitEnum(var self, protoPrefix: String, linPrefix: String, en: EnumDescriptor) {
+		let fullProto = if protoPrefix.Len() > 0 { protoPrefix + "." + en.name } else { en.name }
+		let fallback = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(en.name) } else { ToPascalCase(en.name) }
+		let linName = self.enumLinNames.GetOr(fullProto, fallback)
 		let defaultVar = if en.values.Len() > 0 { ToPascalCase(en.values[0].name) } else { "Unspecified" }
 
 		self.w.Blank()
@@ -1220,11 +1299,13 @@ def GenContext {
 
 	fun EmitMessage(var self, scope: List[String], linPrefix: String, msg: MessageDescriptor) {
 		let curScope = AppendScope(scope, msg.name)
-		let linName = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(msg.name) } else { ToPascalCase(msg.name) }
+		let fullProto = self.FullProtoName(curScope)
+		let fallback = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(msg.name) } else { ToPascalCase(msg.name) }
+		let linName = self.msgLinNames.GetOr(fullProto, fallback)
 
 		// Emit nested enums and messages first so declarations are cleanly organized.
 		for ne in msg.nestedEnums {
-			self.EmitEnum(linName, ne)
+			self.EmitEnum(fullProto, linName, ne)
 		}
 		for nm in msg.nestedMessages {
 			self.EmitMessage(curScope, linName, nm)
@@ -1420,13 +1501,23 @@ def GenContext {
 	}
 
 	fun Generate(var self) -> String {
+		let fds: List[FileDescriptor] = [self.fd]
+		self.GenerateAll(fds)
+	}
+
+	fun GenerateAll(var self, fds: List[FileDescriptor]) -> String {
 		if self.opts.emitBanner {
 			self.w.Line("// Code generated by lin-community/protobuf. DO NOT EDIT.")
 			if self.fd.name.Len() > 0 {
 				self.w.Line("// Source: " + self.fd.name)
 			}
 		}
-		let hasDecls = self.fd.enums.Len() > 0 || self.fd.messages.Len() > 0 || self.fd.services.Len() > 0
+		var hasDecls = false
+		for fd in fds {
+			if fd.enums.Len() > 0 || fd.messages.Len() > 0 || fd.services.Len() > 0 {
+				hasDecls = true
+			}
+		}
 		if hasDecls && self.opts.protobufImport.Trim().Len() > 0 {
 			if self.opts.emitBanner {
 				self.w.Blank()
@@ -1434,15 +1525,18 @@ def GenContext {
 			self.w.Line("import " + self.opts.protobufImport.Trim())
 		}
 
-		for en in self.fd.enums {
-			self.EmitEnum("", en)
-		}
 		let emptyScope: List[String] = []
-		for msg in self.fd.messages {
-			self.EmitMessage(emptyScope, "", msg)
-		}
-		for svc in self.fd.services {
-			self.EmitService(svc)
+		for fd in fds {
+			self.fd = fd
+			for en in fd.enums {
+				self.EmitEnum(fd.packageName, "", en)
+			}
+			for msg in fd.messages {
+				self.EmitMessage(emptyScope, "", msg)
+			}
+			for svc in fd.services {
+				self.EmitService(svc)
+			}
 		}
 		self.w.Build()
 	}
@@ -1451,6 +1545,30 @@ def GenContext {
 // ============================================================================
 // Scalar Type Mapping Helpers
 // ============================================================================
+
+fun QualifiedLinName(fullProto: String) -> String {
+	let parts = fullProto.Split(".")
+	let out: List[String] = []
+	for p in parts {
+		if p.Len() > 0 {
+			out.Push(ToPascalCase(p))
+		}
+	}
+	if out.Len() == 0 { return "Type" }
+	String.Join(out, "_")
+}
+
+fun ComputeUniqueLinName(base: String, used: Set[String]) -> String {
+	if !used.Has(base) { return base }
+	var suffix = 2
+	var done = false
+	for !done {
+		let candidate = base + "_" + I64ToString(suffix)
+		if !used.Has(candidate) { return candidate }
+		suffix += 1
+	}
+	base
+}
 
 fun AppendScope(scope: List[String], seg: String) -> List[String] {
 	let out: List[String] = []
@@ -1562,6 +1680,192 @@ fun ScalarReadPackedMethod(protoType: String) -> String {
 }
 
 // ============================================================================
+// Multi-File Schema Registry, Import Graph & Well-Known Types
+// ============================================================================
+
+/// Normalizes a `.proto` path to forward slashes with `.`/`..` segments resolved.
+fun NormalizeProtoPath(path: String) -> String {
+	let p = path.Replace("\\", "/")
+	let absolute = p.StartsWith("/")
+	let out: List[String] = []
+	for seg in p.Split("/") {
+		if seg.Len() == 0 || seg == "." { continue }
+		if seg == ".." {
+			if out.Len() > 0 && out[out.Len() - 1] != ".." {
+				_ = out.Pop()
+			} else if !absolute {
+				out.Push("..")
+			}
+		} else {
+			out.Push(seg)
+		}
+	}
+	let joined = String.Join(out, "/")
+	if absolute { return "/" + joined }
+	joined
+}
+
+fun DirOfPath(path: String) -> String {
+	var lastSlash = -1
+	var i = 0
+	for i < path.Len() {
+		if path.ByteAt(i) == b'/' {
+			lastSlash = i
+		}
+		i += 1
+	}
+	if lastSlash < 0 { return "" }
+	if lastSlash == 0 { return "/" }
+	path.Slice(0, lastSlash)
+}
+
+/// Returns the minimal built-in `.proto` source for a supported Well-Known Type path.
+fun WellKnownTypeSource(path: String) -> ?String {
+	match path {
+		"google/protobuf/timestamp.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Timestamp {\n\tint64 seconds = 1;\n\tint32 nanos = 2;\n}\n")
+		"google/protobuf/duration.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Duration {\n\tint64 seconds = 1;\n\tint32 nanos = 2;\n}\n")
+		"google/protobuf/empty.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Empty {}\n")
+		"google/protobuf/any.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Any {\n\tstring type_url = 1;\n\tbytes value = 2;\n}\n")
+		_ => .None
+	}
+}
+
+struct SchemaRegistry {
+	descriptors: Map[String, FileDescriptor]
+	opts: CodegenOptions
+	visiting: List[String]
+	visited: Set[String]
+	order: List[String]
+}
+
+def SchemaRegistry {
+	fun Load(files: Map[String, String], opts: CodegenOptions) -> SchemaRegistry ! ParseError {
+		let visiting: List[String] = []
+		let visited: Set[String] = []
+		let order: List[String] = []
+		var reg = SchemaRegistry{
+			descriptors: [:]
+			opts: opts
+			visiting: visiting
+			visited: visited
+			order: order
+		}
+		let normalizedSources: Map[String, String] = [:]
+		let keys = files.Keys()
+		keys.Sort()
+		for key in keys {
+			normalizedSources.Set(NormalizeProtoPath(key), files.GetOr(key, ""))
+		}
+		let norms = normalizedSources.Keys()
+		norms.Sort()
+		for norm in norms {
+			let src = normalizedSources.GetOr(norm, "")
+			let fd = try ParseProtoNamed(norm, src)
+			reg.descriptors.Set(norm, fd)
+		}
+		.Ok(reg)
+	}
+
+	fun ResolveImportPath(self, importerPath: String, rawImport: String) -> ?String {
+		let impNorm = NormalizeProtoPath(rawImport)
+		if impNorm.StartsWith("/") {
+			if self.descriptors.Has(impNorm) { return .Some(impNorm) }
+			return .None
+		}
+		let dir = DirOfPath(importerPath)
+		if dir.Len() > 0 {
+			let joined = if dir == "/" { "/" + impNorm } else { dir + "/" + impNorm }
+			let rel = NormalizeProtoPath(joined)
+			if self.descriptors.Has(rel) { return .Some(rel) }
+		}
+		if self.descriptors.Has(impNorm) { return .Some(impNorm) }
+		.None
+	}
+
+	fun LoadWellKnownType(var self, normPath: String) -> Bool {
+		if self.descriptors.Has(normPath) { return true }
+		if !self.opts.includeWellKnownTypes { return false }
+		match WellKnownTypeSource(normPath) {
+			.Some(src) => {
+				match ParseProtoNamed(normPath, src) {
+					.Ok(fd) => {
+						self.descriptors.Set(normPath, fd)
+						true
+					}
+					.Err(_) => false
+				}
+			}
+			.None => false
+		}
+	}
+
+	fun InVisiting(self, path: String) -> Bool {
+		for v in self.visiting {
+			if v == path { return true }
+		}
+		false
+	}
+
+	fun CycleChain(self, target: String) -> String {
+		let sb = StringBuilder.New()
+		for s in self.visiting {
+			sb.Append(s)
+			sb.Append(" -> ")
+		}
+		sb.Append(target)
+		sb.Build()
+	}
+
+	fun VisitClosure(var self, path: String) -> Unit ! ParseError {
+		if self.visited.Has(path) { return .Ok(.()) }
+		let fd = match self.descriptors.Get(path) {
+			.Some(d) => d
+			.None => return .Ok(.())
+		}
+		self.visiting.Push(path)
+		for imp in fd.imports {
+			let normImp = NormalizeProtoPath(imp.path)
+			let resolved: ?String = match self.ResolveImportPath(path, imp.path) {
+				.Some(p) => .Some(p)
+				.None => if self.LoadWellKnownType(normImp) { .Some(normImp) } else { .None }
+			}
+			let target = match resolved {
+				.Some(t) => t
+				.None => return .Err(ParseError{
+					file: path
+					line: imp.line
+					col: 1
+					message: "imported file '" + imp.path + "' not found (imported from '" + path + "')"
+				})
+			}
+			if self.InVisiting(target) {
+				return .Err(ParseError{
+					file: path
+					line: imp.line
+					col: 1
+					message: "import cycle detected: " + self.CycleChain(target)
+				})
+			}
+			try self.VisitClosure(target)
+		}
+		_ = self.visiting.Pop()
+		self.visited.Add(path)
+		self.order.Push(path)
+		.Ok(.())
+	}
+
+	fun ReachableDescriptors(self) -> List[FileDescriptor] {
+		let out: List[FileDescriptor] = []
+		for path in self.order {
+			if let .Some(fd) = self.descriptors.Get(path) {
+				out.Push(fd)
+			}
+		}
+		out
+	}
+}
+
+// ============================================================================
 // Public Codegen & `std.gen` Entry Points
 // ============================================================================
 
@@ -1601,6 +1905,51 @@ pub fun GenerateFromProtoSource(fileName: String, protoSource: String, opts: Cod
 /// Parses `.proto` source text and generates Lin source code using `CodegenOptions.Default()`.
 pub fun GenerateFromProtoSourceDefault(fileName: String, protoSource: String) -> String ! ParseError {
 	GenerateFromProtoSource(fileName, protoSource, CodegenOptions.Default())
+}
+
+/// Multi-file `.proto` import code generation with a cross-file symbol table.
+///
+/// Loads all supplied `.proto` sources, resolves `import` edges relative to the importing
+/// file and normalized map keys, rejects missing imports and import cycles, resolves
+/// qualified (`package.Msg`, `.package.Msg`) and nested cross-package references, and emits
+/// one combined Lin source module containing all reachable files in dependency order with
+/// the entry file's declarations last. `CodegenOptions.Default().includeWellKnownTypes`
+/// auto-provides minimal `Timestamp`/`Duration`/`Empty`/`Any` definitions when their
+/// `google/protobuf/*.proto` files are imported and not supplied in `files`.
+pub fun GenerateFromFiles(files: Map[String, String], entryFile: String) -> String ! ParseError {
+	GenerateFromFilesWithOptions(files, entryFile, CodegenOptions.Default())
+}
+
+/// Multi-file generation variant with explicit `CodegenOptions`.
+pub fun GenerateFromFilesWithOptions(files: Map[String, String], entryFile: String, opts: CodegenOptions) -> String ! ParseError {
+	var reg = try SchemaRegistry.Load(files, opts)
+	let entryNorm = NormalizeProtoPath(entryFile)
+	if !reg.descriptors.Has(entryNorm) {
+		return .Err(ParseError{
+			file: entryFile
+			line: 1
+			col: 1
+			message: "entry proto file '" + entryFile + "' not found in source map"
+		})
+	}
+	try reg.VisitClosure(entryNorm)
+	let fds = reg.ReachableDescriptors()
+	let entryFd = match reg.descriptors.Get(entryNorm) {
+		.Some(fd) => fd
+		.None => {
+			return .Err(ParseError{
+				file: entryFile
+				line: 1
+				col: 1
+				message: "entry proto file '" + entryFile + "' not found in source map"
+			})
+		}
+	}
+	var ctx = GenContext.NewWithFiles(entryFd, fds, opts)
+	try ctx.ValidateAllTypes()
+	ctx.BuildMsgDependencyGraph()
+	ctx.fd = entryFd
+	.Ok(ctx.GenerateAll(fds))
 }
 
 fun OutputFileNameForProto(protoPath: String, usedNames: Set[String]) -> String {

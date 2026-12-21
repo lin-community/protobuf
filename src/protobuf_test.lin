@@ -2529,3 +2529,221 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 		.Err(e) => t.Fail("valid nested schema failed: " + e.message)
 	}
 }
+
+// ============================================================================
+// 5. RW-4 Multi-File Import Codegen, Cycles, WKT & Cross-Package References
+// ============================================================================
+
+@Test
+fun TestMultiFileImportCodegenCrossPackageNestedTypes(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("./proto/common/types.proto", "syntax = \"proto3\";\npackage acme.common;\nenum Status {\n  STATUS_UNSPECIFIED = 0;\n  STATUS_OK = 1;\n}\nmessage Envelope {\n  enum Kind {\n    KIND_UNSPECIFIED = 0;\n    KIND_REQUEST = 1;\n  }\n  message Header {\n    string key = 1;\n    int32 version = 2;\n  }\n  Header header = 1;\n  Kind kind = 2;\n  Status status = 3;\n}\n")
+	files.Set("proto/order/order.proto", "syntax = \"proto3\";\npackage acme.order;\nimport \"../common/types.proto\";\nmessage Request {\n  .acme.common.Envelope.Header header = 1;\n  acme.common.Envelope.Kind kind = 2;\n  acme.common.Status status = 3;\n}\n")
+	files.Set("proto/app/app.proto", "syntax = \"proto3\";\npackage acme.app;\nimport \"../order/order.proto\";\nmessage AppEnvelope {\n  acme.order.Request request = 1;\n  acme.common.Envelope.Header forwarded = 2;\n}\n")
+
+	let code = match GenerateFromFiles(files, "./proto/app/app.proto") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("multi-file codegen failed: " + e.Format())
+			return
+		}
+	}
+	// Combined output includes transitive dependency declarations in dependency order.
+	t.Assert(code.Contains("pub enum Status"), "missing common enum declaration")
+	t.Assert(code.Contains("pub struct Envelope"), "missing common message declaration")
+	t.Assert(code.Contains("pub struct Envelope_Header"), "missing nested cross-package message declaration")
+	t.Assert(code.Contains("pub enum Envelope_Kind"), "missing nested cross-package enum declaration")
+	t.Assert(code.Contains("pub struct Request"), "missing order message declaration")
+	t.Assert(code.Contains("pub struct AppEnvelope"), "missing app message declaration")
+	t.Assert(code.IndexOf("pub struct Envelope") < code.IndexOf("pub struct Request"), "dependency declarations must precede importer")
+	t.Assert(code.IndexOf("pub struct Request") < code.IndexOf("pub struct AppEnvelope"), "entry declarations must be last")
+	// Qualified and leading-dot cross-package references resolve to existing Lin type names.
+	t.Assert(code.Contains("pub header: ?Envelope_Header = .None"), "qualified nested message field type")
+	t.Assert(code.Contains("pub kind: Envelope_Kind = .KindUnspecified"), "qualified nested enum field type")
+	t.Assert(code.Contains("pub status: Status = .StatusUnspecified"), "qualified cross-package enum field type")
+	t.Assert(code.Contains("pub request: ?Request = .None"), "imported package message field type")
+	t.Assert(code.Contains("pub forwarded: ?Envelope_Header = .None"), "transitive imported message field type")
+
+	// Deterministic output across repeated invocations.
+	let code2 = match GenerateFromFiles(files, "proto/app/app.proto") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("repeat multi-file codegen failed: " + e.Format())
+			return
+		}
+	}
+	t.Equal(code, code2, "multi-file codegen must be deterministic")
+}
+
+@Test
+fun TestMultiFileImportCycleReturnsError(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("a.proto", "syntax = \"proto3\";\npackage a;\nimport \"b.proto\";\nmessage A { int32 id = 1; }\n")
+	files.Set("b.proto", "syntax = \"proto3\";\npackage b;\nimport \"a.proto\";\nmessage B { int32 id = 1; }\n")
+	match GenerateFromFiles(files, "a.proto") {
+		.Ok(_) => t.Fail("import cycle must return an error")
+		.Err(e) => {
+			t.Assert(e.message.Contains("import cycle"), "cycle error should mention import cycle: " + e.message)
+			t.Assert(e.message.Contains("a.proto") && e.message.Contains("b.proto"), "cycle chain should name both files: " + e.message)
+			t.Equal(e.file, "b.proto")
+			t.Equal(e.line, 3)
+		}
+	}
+
+	// Self-import is also a cycle rather than stack overflow.
+	let selfFiles: Map[String, String] = [:]
+	selfFiles.Set("self.proto", "syntax = \"proto3\";\nimport \"self.proto\";\nmessage SelfRef { int32 id = 1; }\n")
+	match GenerateFromFiles(selfFiles, "self.proto") {
+		.Ok(_) => t.Fail("self import must be rejected as a cycle")
+		.Err(e) => t.Assert(e.message.Contains("import cycle"), "self import cycle error: " + e.message)
+	}
+}
+
+@Test
+fun TestMultiFileMissingImportAndEntryErrors(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("app.proto", "syntax = \"proto3\";\nimport \"missing/types.proto\";\nmessage App { int32 id = 1; }\n")
+	match GenerateFromFiles(files, "app.proto") {
+		.Ok(_) => t.Fail("missing import must return an error")
+		.Err(e) => {
+			t.Assert(e.message.Contains("missing/types.proto"), "missing import path in error: " + e.message)
+			t.Assert(e.message.Contains("not found"), "missing import should say not found: " + e.message)
+			t.Equal(e.file, "app.proto")
+			t.Equal(e.line, 2)
+		}
+	}
+
+	// Missing entry file is reported explicitly.
+	let emptyFiles: Map[String, String] = [:]
+	match GenerateFromFiles(emptyFiles, "nope.proto") {
+		.Ok(_) => t.Fail("missing entry file must error")
+		.Err(e) => {
+			t.Assert(e.message.Contains("entry proto file 'nope.proto' not found"), "entry error: " + e.message)
+			t.Equal(e.file, "nope.proto")
+		}
+	}
+
+	// Types from files that are not imported are not visible.
+	let unimported: Map[String, String] = [:]
+	unimported.Set("app.proto", "syntax = \"proto3\";\nmessage App { Other o = 1; }\n")
+	unimported.Set("other.proto", "syntax = \"proto3\";\npackage other;\nmessage Other { int32 id = 1; }\n")
+	match GenerateFromFiles(unimported, "app.proto") {
+		.Ok(_) => t.Fail("unimported type must not resolve")
+		.Err(e) => {
+			t.Assert(e.message.Contains("unresolved type 'Other'"), "unimported type diagnostic: " + e.message)
+			t.Equal(e.file, "app.proto")
+		}
+	}
+}
+
+@Test
+fun TestMultiFileWellKnownTypesAutoProvidedAndToggle(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("app.proto", "syntax = \"proto3\";\npackage demo;\nimport \"google/protobuf/timestamp.proto\";\nimport \"google/protobuf/duration.proto\";\nimport \"google/protobuf/empty.proto\";\nimport \"google/protobuf/any.proto\";\nmessage Event {\n  google.protobuf.Timestamp ts = 1;\n  .google.protobuf.Duration ttl = 2;\n  google.protobuf.Empty details = 3;\n  google.protobuf.Any payload = 4;\n}\n")
+	let code = match GenerateFromFiles(files, "app.proto") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("built-in WKT codegen failed: " + e.Format())
+			return
+		}
+	}
+	t.Assert(code.Contains("pub struct Timestamp"), "built-in Timestamp declaration")
+	t.Assert(code.Contains("pub struct Duration"), "built-in Duration declaration")
+	t.Assert(code.Contains("pub struct Empty {}"), "built-in Empty declaration")
+	t.Assert(code.Contains("pub struct Any"), "built-in Any declaration")
+	t.Assert(code.Contains("pub seconds: I64 = 0"), "Timestamp.seconds field")
+	t.Assert(code.Contains("pub nanos: I32 = 0 as I32"), "Timestamp.nanos field")
+	t.Assert(code.Contains("pub typeUrl: String = \"\""), "Any.type_url field")
+	t.Assert(code.Contains("pub value: List[U8] = []"), "Any.value field")
+	t.Assert(code.Contains("pub ts: ?Timestamp = .None"), "Timestamp field type")
+	t.Assert(code.Contains("pub ttl: ?Duration = .None"), "Duration field type")
+	t.Assert(code.Contains("pub details: ?Empty = .None"), "Empty field type")
+	t.Assert(code.Contains("pub payload: ?Any = .None"), "Any field type")
+
+	// Explicit toggle disables auto-provided WKT definitions.
+	match GenerateFromFilesWithOptions(files, "app.proto", CodegenOptions{ includeWellKnownTypes: false }) {
+		.Ok(_) => t.Fail("disabled WKT auto-provide must fail on missing import")
+		.Err(e) => {
+			t.Assert(e.message.Contains("google/protobuf/timestamp.proto"), "disabled WKT missing import path: " + e.message)
+			t.Assert(e.message.Contains("not found"), "disabled WKT missing import reason: " + e.message)
+		}
+	}
+
+	// User-supplied WKT source overrides the built-in minimal definition.
+	let overrideFiles: Map[String, String] = [:]
+	overrideFiles.Set("app.proto", "syntax = \"proto3\";\nimport \"google/protobuf/timestamp.proto\";\nmessage UsesTs { google.protobuf.Timestamp ts = 1; }\n")
+	overrideFiles.Set("google/protobuf/timestamp.proto", "syntax = \"proto3\";\npackage google.protobuf;\nmessage Timestamp {\n  int64 seconds = 1;\n  int32 nanos = 2;\n  string timezone = 3;\n}\n")
+	match GenerateFromFiles(overrideFiles, "app.proto") {
+		.Ok(c) => {
+			t.Assert(c.Contains("pub timezone: String = \"\""), "user supplied WKT must override built-in")
+			t.Assert(c.Contains("pub ts: ?Timestamp = .None"), "override WKT field type")
+		}
+		.Err(e) => t.Fail("override WKT codegen failed: " + e.Format())
+	}
+}
+
+@Test
+fun TestMultiFileDisambiguatesSameTypeNameAcrossPackages(t: ^testing.Test) {
+	let files: Map[String, String] = [:]
+	files.Set("alpha.proto", "syntax = \"proto3\";\npackage alpha;\nmessage Item { int32 id = 1; }\nenum Kind { KIND_UNSPECIFIED = 0; KIND_ALPHA = 1; }\n")
+	files.Set("beta.proto", "syntax = \"proto3\";\npackage beta;\nmessage Item { string label = 1; }\nenum Kind { KIND_UNSPECIFIED = 0; KIND_BETA = 1; }\n")
+	files.Set("app.proto", "syntax = \"proto3\";\npackage app;\nimport \"alpha.proto\";\nimport \"beta.proto\";\nmessage Both {\n  alpha.Item a = 1;\n  beta.Item b = 2;\n  .alpha.Kind ak = 3;\n  beta.Kind bk = 4;\n}\n")
+	let code = match GenerateFromFiles(files, "app.proto") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("cross-package name collision codegen failed: " + e.Format())
+			return
+		}
+	}
+	t.Assert(code.Contains("pub struct Alpha_Item"), "alpha.Item disambiguated lin name")
+	t.Assert(code.Contains("pub struct Beta_Item"), "beta.Item disambiguated lin name")
+	t.Assert(code.Contains("pub enum Alpha_Kind"), "alpha.Kind disambiguated lin name")
+	t.Assert(code.Contains("pub enum Beta_Kind"), "beta.Kind disambiguated lin name")
+	t.Assert(code.Contains("pub a: ?Alpha_Item = .None"), "alpha.Item field type")
+	t.Assert(code.Contains("pub b: ?Beta_Item = .None"), "beta.Item field type")
+	t.Assert(code.Contains("pub ak: Alpha_Kind = .KindUnspecified"), "alpha.Kind field type")
+	t.Assert(code.Contains("pub bk: Beta_Kind = .KindUnspecified"), "beta.Kind field type")
+}
+
+@Test
+fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
+	let linBin = FindLocalLinBinary()
+	let pbDir = FindLocalProtobufDir()
+	if linBin == "" || pbDir == "" { return }
+
+	let files: Map[String, String] = [:]
+	files.Set("common/types.proto", "syntax = \"proto3\";\npackage acme.common;\nmessage Envelope {\n  message Header {\n    string key = 1;\n    int32 version = 2;\n  }\n  Header header = 1;\n}\n")
+	files.Set("app.proto", "syntax = \"proto3\";\npackage acme.app;\nimport \"common/types.proto\";\nmessage App {\n  acme.common.Envelope.Header header = 1;\n}\n")
+	let generated = match GenerateFromFilesWithOptions(files, "app.proto", CodegenOptions{ protobufImport: "protobuf"; emitBanner: false }) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("multi-file codegen failed: " + e.Format())
+			return
+		}
+	}
+
+	let tmp = t.TempDir().Replace("\\", "/")
+	let projDir = tmp + "/multi_pb_app"
+	let srcDir = projDir + "/src"
+	t.Assert(fs.EnsureDir(srcDir).Ok() != .None)
+	if tmp.StartsWith("/") || tmp.Contains(":") { return }
+	let relPbDir = RelPathFromDir(projDir, pbDir)
+	let tomlSrc = """
+		[package]
+		name = "multi_pb_app"
+		version = "0.1.0"
+		entry = "src"
+
+		[dependencies]
+		protobuf = { path = "
+		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \"0.2.0\"\n"
+	let testSrc = "@file:When(BuildTarget.IS_TEST)\n\nimport protobuf\nimport std.testing\n\n@Test\nfun TestGeneratedMultiFileRuntime(t: ^testing.Test) {\n\tvar app = App.New()\n\tapp.header = .Some(Envelope_Header{ key: \"hdr\"; version: 9 as I32 })\n\tlet bytes = app.EncodeProto()\n\tlet dec = match App.DecodeProto(bytes) {\n\t\t.Ok(v) => v\n\t\t.Err(e) => {\n\t\t\tt.Fail(e.Message())\n\t\t\treturn\n\t\t}\n\t}\n\tmatch dec.header {\n\t\t.Some(h) => {\n\t\t\tt.Equal(h.key, \"hdr\")\n\t\t\tt.Equal(h.version as I64, 9)\n\t\t}\n\t\t.None => t.Fail(\"expected decoded cross-file header\")\n\t}\n}\n"
+	t.Assert(fs.WriteText(projDir + "/lin.toml", tomlSrc).Ok() != .None)
+	t.Assert(fs.WriteText(srcDir + "/app.pb.gen.lin", generated).Ok() != .None)
+	t.Assert(fs.WriteText(srcDir + "/multi_test.lin", testSrc).Ok() != .None)
+
+	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + projDir + "'")
+	t.Equal(checkRc, 0, "multi-file generated code must pass lin check --deny-warnings")
+	let testRc = os.RunCmd("'" + linBin + "' test '" + projDir + "' --no-cache")
+	t.Equal(testRc, 0, "multi-file generated code must pass runtime round-trip test")
+}
