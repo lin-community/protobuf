@@ -693,7 +693,7 @@ def GenContext {
 
 	fun NumericDefaultExpr(self, protoType: String, raw: String) -> String {
 		_ = self
-		let low = raw.ToLower()
+		let low = raw.ToAsciiLower()
 		if low == "inf" || low == "infinity" || low == "+inf" || low == "+infinity" {
 			return if protoType == "float" { "(1.0 / 0.0) as F32" } else { "1.0 / 0.0" }
 		}
@@ -1652,13 +1652,23 @@ pub fun GenerateFiles(protoFiles: Map[String, String], opts: CodegenOptions) -> 
 	out
 }
 
+fun EmitOutput(out: gen.GenOutput, outputDir: String, diagOutPath: String) -> I64 {
+	match out.EmitTo(outputDir, diagOutPath) {
+		.Ok(st) => st.ExitCode()
+		.Err(e) => {
+			os.WriteStderr("protobuf: " + e.ToString() + "\n")
+			1
+		}
+	}
+}
+
 /// Runs the protobuf `std.gen` generator against an explicit `std.gen.GenInput` context,
 /// writing `.pb.gen.lin` outputs and diagnostics. Returns `0` on success or `1` on error.
 pub fun RunInput(inp: gen.GenInput, opts: CodegenOptions) -> I64 {
 	var out = gen.GenOutput.New()
 	if inp.inputs.Len() == 0 {
 		out.Error("lin.toml", 1, "protobuf generator requires at least one .proto file in [[generators]] inputs")
-		return out.EmitTo(inp.outputDir, inp.diagOutPath)
+		return EmitOutput(out, inp.outputDir, inp.diagOutPath)
 	}
 
 	let protoMap: Map[String, String] = [:]
@@ -1669,11 +1679,11 @@ pub fun RunInput(inp: gen.GenInput, opts: CodegenOptions) -> I64 {
 		}
 	}
 	if out.diagnostics.Len() > 0 {
-		return out.EmitTo(inp.outputDir, inp.diagOutPath)
+		return EmitOutput(out, inp.outputDir, inp.diagOutPath)
 	}
 
 	let genOut = GenerateFiles(protoMap, opts)
-	genOut.EmitTo(inp.outputDir, inp.diagOutPath)
+	EmitOutput(genOut, inp.outputDir, inp.diagOutPath)
 }
 
 /// Entrypoint helper for `lin.toml` `[[generators]]` (`phase = "pre"`) and standalone CLI usage.
@@ -1681,7 +1691,13 @@ pub fun RunInput(inp: gen.GenInput, opts: CodegenOptions) -> I64 {
 /// `--out <file.lin>`, `--import <mod>`, `--no-banner`, and `--stdout` flags.
 pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 	var opts = defaultOpts
-	var inp = gen.ReadInput()
+	var inp = match gen.ReadInput() {
+		.Ok(v) => v
+		.Err(e) => {
+			os.WriteStderr("protobuf: " + e.ToString() + "\n")
+			return 1
+		}
+	}
 	let args = os.Args()
 	let cliInputs: List[String] = []
 	var singleOutFile = ""

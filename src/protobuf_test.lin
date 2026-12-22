@@ -3,8 +3,18 @@
 import std.fs
 import std.gen
 import std.os
+import std.process
 import std.strings
 import std.testing
+
+fun RunLin(linBin: String, args: List[String]) -> I64 {
+	var cmd = process.Command.New(linBin)
+	cmd.Args(args.AsSlice())
+	match cmd.Status() {
+		.Ok(code) => code
+		.Err(_) => -1
+	}
+}
 
 fun BytesEq(a: List[U8], b: List[U8]) -> Bool {
 	if a.Len() != b.Len() { return false }
@@ -35,8 +45,13 @@ fun HexBytes(bs: List[U8]) -> String {
 fun FindLocalLinBinary() -> String {
 	let envBin = os.Env("LIN_BIN")
 	if envBin.Len() > 0 && fs.Exists(envBin) { return envBin }
-	if fs.Exists("./lin/.lin/bin/lin") { return "./lin/.lin/bin/lin" }
-	if fs.Exists("../lin/.lin/bin/lin") { return "../lin/.lin/bin/lin" }
+	if BuildTarget.OS == .Windows {
+		if fs.Exists("./lin/.lin/bin/lin.exe") { return "./lin/.lin/bin/lin.exe" }
+		if fs.Exists("../lin/.lin/bin/lin.exe") { return "../lin/.lin/bin/lin.exe" }
+	} else {
+		if fs.Exists("./lin/.lin/bin/lin") { return "./lin/.lin/bin/lin" }
+		if fs.Exists("../lin/.lin/bin/lin") { return "../lin/.lin/bin/lin" }
+	}
 	""
 }
 
@@ -837,7 +852,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 
 	// RunInput succeeds and emits hello.pb.gen.lin
 	let inp1 = gen.GenInput{
-		phase: "pre"
+		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
 		inputs: [p1]
@@ -852,7 +867,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 	let p3 = protoDir + "/other.proto"
 	t.Assert(fs.WriteText(p3, "syntax = \"proto3\"; message Ping { int32 seq = 1; }\n").Ok() != .None)
 	let inp2 = gen.GenInput{
-		phase: "pre"
+		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
 		inputs: [p3]
@@ -866,7 +881,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 
 	// Broken proto reports source-mapped diagnostic and exits 1
 	let inpBad = gen.GenInput{
-		phase: "pre"
+		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
 		inputs: [p2]
@@ -1163,9 +1178,9 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 	t.Assert(fs.WriteText(srcDir + "/profile.pb.gen.lin", generatedCode).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/profile_test.lin", testSrc).Ok() != .None)
 
-	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + projDir + "'")
+	let checkRc = RunLin(linBin, ["check", "--deny-warnings", projDir])
 	t.Equal(checkRc, 0, "generated code must pass lin check --deny-warnings")
-	let testRc = os.RunCmd("'" + linBin + "' test '" + projDir + "' --no-cache")
+	let testRc = RunLin(linBin, ["test", projDir, "--no-cache"])
 	t.Equal(testRc, 0, "generated code must pass runtime round-trip tests")
 
 	// Also verify full [[generators]] (phase = "pre") pipeline invoking `protobuf.RunCli()`!
@@ -1243,7 +1258,7 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 	t.Assert(fs.WriteText(preProj + "/proto/order.proto", orderProto).Ok() != .None)
 	t.Assert(fs.WriteText(preProj + "/src/order_test.lin", preTest).Ok() != .None)
 
-	let preRc = os.RunCmd("'" + linBin + "' test '" + preProj + "' --no-cache")
+	let preRc = RunLin(linBin, ["test", preProj, "--no-cache"])
 	t.Equal(preRc, 0, "full [[generators]] phase=pre pipeline invoking protobuf.RunCli() must pass")
 }
 
@@ -1743,13 +1758,13 @@ fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
 	t.Assert(fs.WriteText(proj + "/proto/b.proto", protoB).Ok() != .None, "write b.proto")
 
 	// PB-8: --out with multiple inputs must fail with diagnostics (non-zero exit).
-	let rcMulti = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out '" + proj + "/out.lin' '" + proj + "/proto/a.proto' '" + proj + "/proto/b.proto'")
+	let rcMulti = RunLin(linBin, ["run", proj, "--", "--out", proj + "/out.lin", proj + "/proto/a.proto", proj + "/proto/b.proto"])
 	t.Equal(rcMulti, 1, "multiple inputs with --out must exit 1")
 	// Missing value for --out must fail.
-	let rcMissing = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out")
+	let rcMissing = RunLin(linBin, ["run", proj, "--", "--out"])
 	t.Equal(rcMissing, 1, "missing --out value must exit 1")
 	// Single input with --out succeeds and writes the output file.
-	let rcOk = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out '" + proj + "/out.lin' '" + proj + "/proto/a.proto'")
+	let rcOk = RunLin(linBin, ["run", proj, "--", "--out", proj + "/out.lin", proj + "/proto/a.proto"])
 	t.Equal(rcOk, 0, "single input with --out must succeed")
 	t.Assert(fs.Exists(proj + "/out.lin"), "output file should be written")
 }
@@ -2152,9 +2167,9 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/defaults.pb.gen.lin", generated).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/defaults_test.lin", testSrc).Ok() != .None)
-	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + proj + "'")
+	let checkRc = RunLin(linBin, ["check", "--deny-warnings", proj])
 	t.Equal(checkRc, 0, "generated proto2 defaults must pass lin check --deny-warnings")
-	let testRc = os.RunCmd("'" + linBin + "' test '" + proj + "' --no-cache")
+	let testRc = RunLin(linBin, ["test", proj, "--no-cache"])
 	t.Equal(testRc, 0, "generated proto2 defaults must pass runtime test")
 }
 
