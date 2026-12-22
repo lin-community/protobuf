@@ -2,7 +2,7 @@
 
 Pure-Lin Protocol Buffers (`proto2` & `proto3`) binary wire format codec, `.proto` schema parser, and `std.gen` source code generator.
 
-- **100% Pure Lin (`[pure]`)**: 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。Zero third-party dependencies, zero FFI (`std.ffi` / `@Extern` / `@Link`); the only dependency is the pure-Lin package `lin-community/bytes` 0.2.0.
+- **100% Pure Lin (`[pure]`)**: 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。Zero third-party dependencies, zero FFI (`std.ffi` / `@Extern` / `@Link`); the only dependency is the pure-Lin package `lin-community/bytes` 0.3.1.
 - **Binary Wire Format Codec (`src/wire.lin`)**:
   - `ProtoWriter` & `ProtoReader` with strict 10-byte / 64-bit varint overflow checks and configurable submessage recursion limits.
   - ZigZag encoding/decoding (`sint32` / `sint64`), little-endian `fixed32`/`fixed64`/`sfixed32`/`sfixed64`, and bit-exact IEEE-754 `float`/`double` via `core.mem.BitCast`.
@@ -17,7 +17,7 @@ Pure-Lin Protocol Buffers (`proto2` & `proto3`) binary wire format codec, `.prot
 
 ```toml
 [dependencies]
-protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.0" }
+protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.4" }
 ```
 
 ## Quick Start
@@ -84,7 +84,7 @@ Register it in `lin.toml`:
 
 ```toml
 [dependencies]
-protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.0" }
+protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.4" }
 
 [[generators]]
 name = "pb"

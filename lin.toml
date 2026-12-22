@@ -1,11 +1,11 @@
 [package]
 name = "protobuf"
-version = "0.1.3"
-lin = ">=0.19.3"
+version = "0.1.4"
+lin = ">=0.20.0"
 entry = "src"
 description = "Pure-Lin Protocol Buffers (proto2/proto3) binary wire codec, .proto schema parser, and std.gen source code generator."
 description_zh = "纯 Lin 实现的 Protocol Buffers（proto2/proto3）二进制线协议编解码器、.proto 模式解析器与 std.gen 代码生成器。"
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/bytes" = "0.2.0"
+"lin-community/bytes" = "^0.3.1"
