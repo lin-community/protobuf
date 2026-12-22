@@ -17,7 +17,7 @@ Pure-Lin Protocol Buffers (`proto2` & `proto3`) binary wire format codec, `.prot
 
 ```toml
 [dependencies]
-protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.4" }
+protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.5" }
 ```
 
 ## Quick Start
@@ -84,7 +84,7 @@ Register it in `lin.toml`:
 
 ```toml
 [dependencies]
-protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.4" }
+protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.5" }
 
 [[generators]]
 name = "pb"
