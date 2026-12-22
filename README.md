@@ -114,18 +114,18 @@ fun Example() -> pb.User ! protobuf.ProtoError {
 packed repeated decoding, schema parsing, and code generation:
 
 ```bash
-lin bench --samples 3
+lin bench --samples 5 --time 200ms
 ```
 
-Sample run (`0.19.0-dev`, `aarch64-macos`, 1 KiB payload / 64 packed ints / sample `.proto`):
+Sample run (`0.20.0`, `aarch64-macos`, samples=5, time=200ms; 1 KiB payload / 64 packed ints / sample `.proto`):
 
-| Benchmark | Median | Throughput |
-| :--- | ---: | ---: |
-| `BenchWireEncodeBytes1KB` | 110.3 µs | 8.9 MB/s |
-| `BenchWireDecodeBytes1KB` | 66.8 µs | 14.6 MB/s |
-| `BenchWirePackedInt32_1K` | 128.3 µs | 18.7 MB/s |
-| `BenchSchemaParseSampleProto` | 218.8 µs | 1.5 MB/s |
-| `BenchCodegenSampleProto` | 1.4 ms | 0.2 MB/s |
+| Benchmark | Median | Throughput | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchWireEncodeBytes1KB` | 14.0 µs | 70.0 MB/s | 2.1 KB | 4 |
+| `BenchWireDecodeBytes1KB` | 14.4 µs | 67.8 MB/s | 1.4 KB | 5 |
+| `BenchWirePackedInt32_1K` | 79.8 µs | 30.1 MB/s | 4.0 KB | 2 |
+| `BenchSchemaParseSampleProto` | 108.2 µs | 2.9 MB/s | 16.1 KB | 86 |
+| `BenchCodegenSampleProto` | 645.3 µs | 0.5 MB/s | 59.7 KB | 840 |
 
 ## License
 

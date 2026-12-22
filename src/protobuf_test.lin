@@ -3,6 +3,7 @@
 import std.fs
 import std.gen
 import std.os
+import std.process
 import std.strings
 import std.testing
 
@@ -32,9 +33,38 @@ fun HexBytes(bs: List[U8]) -> String {
 	sb.Build()
 }
 
+fun RunLin(linBin: String, args: List[String]) -> I64 {
+	var cmd = process.Command.New(linBin)
+	for a in args {
+		cmd.Arg(a)
+	}
+	match cmd.Status() {
+		.Ok(rc) => rc
+		.Err(e) => {
+			os.WriteStderr("protobuf: failed to run lin: " + e.ToString() + "\n")
+			-1
+		}
+	}
+}
+
+fun IndexOfOrFail(t: ^testing.Test, haystack: String, needle: String) -> I64 {
+	match haystack.IndexOf(needle) {
+		.Some(idx) => idx
+		.None => {
+			t.Fail("expected substring not found: " + needle)
+			0
+		}
+	}
+}
+
 fun FindLocalLinBinary() -> String {
 	let envBin = os.Env("LIN_BIN")
 	if envBin.Len() > 0 && fs.Exists(envBin) { return envBin }
+	let linHome = os.Env("LIN_HOME")
+	if linHome.Len() > 0 {
+		let homeBin = linHome + "/bin/lin"
+		if fs.Exists(homeBin) { return homeBin }
+	}
 	if fs.Exists("./lin/.lin/bin/lin") { return "./lin/.lin/bin/lin" }
 	if fs.Exists("../lin/.lin/bin/lin") { return "../lin/.lin/bin/lin" }
 	""
@@ -837,7 +867,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 
 	// RunInput succeeds and emits hello.pb.gen.lin
 	let inp1 = gen.GenInput{
-		phase: "pre"
+		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
 		inputs: [p1]
@@ -852,7 +882,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 	let p3 = protoDir + "/other.proto"
 	t.Assert(fs.WriteText(p3, "syntax = \"proto3\"; message Ping { int32 seq = 1; }\n").Ok() != .None)
 	let inp2 = gen.GenInput{
-		phase: "pre"
+		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
 		inputs: [p3]
@@ -866,7 +896,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 
 	// Broken proto reports source-mapped diagnostic and exits 1
 	let inpBad = gen.GenInput{
-		phase: "pre"
+		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
 		inputs: [p2]
@@ -1163,9 +1193,9 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 	t.Assert(fs.WriteText(srcDir + "/profile.pb.gen.lin", generatedCode).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/profile_test.lin", testSrc).Ok() != .None)
 
-	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + projDir + "'")
+	let checkRc = RunLin(linBin, ["check", "--deny-warnings", projDir])
 	t.Equal(checkRc, 0, "generated code must pass lin check --deny-warnings")
-	let testRc = os.RunCmd("'" + linBin + "' test '" + projDir + "' --no-cache")
+	let testRc = RunLin(linBin, ["test", projDir, "--no-cache"])
 	t.Equal(testRc, 0, "generated code must pass runtime round-trip tests")
 
 	// Also verify full [[generators]] (phase = "pre") pipeline invoking `protobuf.RunCli()`!
@@ -1243,7 +1273,7 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 	t.Assert(fs.WriteText(preProj + "/proto/order.proto", orderProto).Ok() != .None)
 	t.Assert(fs.WriteText(preProj + "/src/order_test.lin", preTest).Ok() != .None)
 
-	let preRc = os.RunCmd("'" + linBin + "' test '" + preProj + "' --no-cache")
+	let preRc = RunLin(linBin, ["test", preProj, "--no-cache"])
 	t.Equal(preRc, 0, "full [[generators]] phase=pre pipeline invoking protobuf.RunCli() must pass")
 }
 
@@ -1743,13 +1773,13 @@ fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
 	t.Assert(fs.WriteText(proj + "/proto/b.proto", protoB).Ok() != .None, "write b.proto")
 
 	// PB-8: --out with multiple inputs must fail with diagnostics (non-zero exit).
-	let rcMulti = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out '" + proj + "/out.lin' '" + proj + "/proto/a.proto' '" + proj + "/proto/b.proto'")
+	let rcMulti = RunLin(linBin, ["run", proj, "--", "--out", proj + "/out.lin", proj + "/proto/a.proto", proj + "/proto/b.proto"])
 	t.Equal(rcMulti, 1, "multiple inputs with --out must exit 1")
 	// Missing value for --out must fail.
-	let rcMissing = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out")
+	let rcMissing = RunLin(linBin, ["run", proj, "--", "--out"])
 	t.Equal(rcMissing, 1, "missing --out value must exit 1")
 	// Single input with --out succeeds and writes the output file.
-	let rcOk = os.RunCmd("'" + linBin + "' run '" + proj + "' -- --out '" + proj + "/out.lin' '" + proj + "/proto/a.proto'")
+	let rcOk = RunLin(linBin, ["run", proj, "--", "--out", proj + "/out.lin", proj + "/proto/a.proto"])
 	t.Equal(rcOk, 0, "single input with --out must succeed")
 	t.Assert(fs.Exists(proj + "/out.lin"), "output file should be written")
 }
@@ -2152,9 +2182,9 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/defaults.pb.gen.lin", generated).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/defaults_test.lin", testSrc).Ok() != .None)
-	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + proj + "'")
+	let checkRc = RunLin(linBin, ["check", "--deny-warnings", proj])
 	t.Equal(checkRc, 0, "generated proto2 defaults must pass lin check --deny-warnings")
-	let testRc = os.RunCmd("'" + linBin + "' test '" + proj + "' --no-cache")
+	let testRc = RunLin(linBin, ["test", proj, "--no-cache"])
 	t.Equal(testRc, 0, "generated proto2 defaults must pass runtime test")
 }
 
@@ -2555,8 +2585,8 @@ fun TestMultiFileImportCodegenCrossPackageNestedTypes(t: ^testing.Test) {
 	t.Assert(code.Contains("pub enum Envelope_Kind"), "missing nested cross-package enum declaration")
 	t.Assert(code.Contains("pub struct Request"), "missing order message declaration")
 	t.Assert(code.Contains("pub struct AppEnvelope"), "missing app message declaration")
-	t.Assert(code.IndexOf("pub struct Envelope") < code.IndexOf("pub struct Request"), "dependency declarations must precede importer")
-	t.Assert(code.IndexOf("pub struct Request") < code.IndexOf("pub struct AppEnvelope"), "entry declarations must be last")
+	t.Assert(IndexOfOrFail(t, code, "pub struct Envelope") < IndexOfOrFail(t, code, "pub struct Request"), "dependency declarations must precede importer")
+	t.Assert(IndexOfOrFail(t, code, "pub struct Request") < IndexOfOrFail(t, code, "pub struct AppEnvelope"), "entry declarations must be last")
 	// Qualified and leading-dot cross-package references resolve to existing Lin type names.
 	t.Assert(code.Contains("pub header: ?Envelope_Header = .None"), "qualified nested message field type")
 	t.Assert(code.Contains("pub kind: Envelope_Kind = .KindUnspecified"), "qualified nested enum field type")
@@ -2749,10 +2779,10 @@ fun TestMultiFileDiamondImportEmitsSharedDependencyOnce(t: ^testing.Test) {
 	t.Assert(code.Contains("pub b: ?B = .None"), "branch B field type")
 	t.Assert(code.Contains("pub c: ?C = .None"), "branch C field type")
 	t.Assert(code.Contains("pub d: ?D = .None"), "shared D field type in branches")
-	t.Assert(code.IndexOf("pub struct D") < code.IndexOf("pub struct B"), "D must precede B")
-	t.Assert(code.IndexOf("pub struct D") < code.IndexOf("pub struct C"), "D must precede C")
-	t.Assert(code.IndexOf("pub struct B") < code.IndexOf("pub struct A"), "B must precede A")
-	t.Assert(code.IndexOf("pub struct C") < code.IndexOf("pub struct A"), "C must precede A")
+	t.Assert(IndexOfOrFail(t, code, "pub struct D") < IndexOfOrFail(t, code, "pub struct B"), "D must precede B")
+	t.Assert(IndexOfOrFail(t, code, "pub struct D") < IndexOfOrFail(t, code, "pub struct C"), "D must precede C")
+	t.Assert(IndexOfOrFail(t, code, "pub struct B") < IndexOfOrFail(t, code, "pub struct A"), "B must precede A")
+	t.Assert(IndexOfOrFail(t, code, "pub struct C") < IndexOfOrFail(t, code, "pub struct A"), "C must precede A")
 }
 
 @Test
@@ -2792,8 +2822,67 @@ fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
 	t.Assert(fs.WriteText(srcDir + "/app.pb.gen.lin", generated).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/multi_test.lin", testSrc).Ok() != .None)
 
-	let checkRc = os.RunCmd("'" + linBin + "' check --deny-warnings '" + projDir + "'")
+	let checkRc = RunLin(linBin, ["check", "--deny-warnings", projDir])
 	t.Equal(checkRc, 0, "multi-file generated code must pass lin check --deny-warnings")
-	let testRc = os.RunCmd("'" + linBin + "' test '" + projDir + "' --no-cache")
+	let testRc = RunLin(linBin, ["test", projDir, "--no-cache"])
 	t.Equal(testRc, 0, "multi-file generated code must pass runtime round-trip test")
+}
+
+// ============================================================================
+// 6. Lin 0.20.0 Adversarial Boundaries & Legacy Literal Compatibility
+// ============================================================================
+
+@Test
+fun TestZeroByteEmptyBoundaryStrictParseAndLegacyOptionsLiteral(t: ^testing.Test) {
+	// Empty / zero-byte wire input boundaries.
+	let empty: List[U8] = []
+	var r = ProtoReader.New(empty)
+	t.Assert(r.IsEof(), "empty wire input must be at EOF")
+	match r.ReadTag() {
+		.Ok(_) => t.Fail("ReadTag on empty input must fail")
+		.Err(e) => t.Assert(match e {
+			.UnexpectedEof => true
+			_ => false
+		}, "empty input must report UnexpectedEof")
+	}
+	match r.ReadString() {
+		.Ok(_) => t.Fail("ReadString on empty input must fail")
+		.Err(e) => t.Assert(match e {
+			.UnexpectedEof => true
+			_ => false
+		}, "empty ReadString must report UnexpectedEof")
+	}
+	let wEmpty = ProtoWriter.New()
+	t.Equal(wEmpty.Bytes().Len(), 0, "empty writer emits zero bytes")
+
+	// Zero-length string/bytes fields encode length prefix 0 and round-trip.
+	let noInts: List[I32] = []
+	var wz = ProtoWriter.New()
+	wz.WriteStringField(1 as I32, "")
+	wz.WriteBytesField(2 as I32, empty)
+	wz.WritePackedInt32(3 as I32, noInts)
+	t.Assert(BytesEq(wz.Bytes(), [0x0Au8, 0x00u8, 0x12u8, 0x00u8]), "zero-length string/bytes fields")
+
+	// Strict schema numeric parsing: valid surrounding grammar whitespace accepted, embedded garbage rejected.
+	let wsFd = match ParseProto("syntax = \"proto3\";\nmessage M {\n  int32 a =   7 ;\n  int32 b = 0x0A;\n}\n") {
+		.Ok(f) => f
+		.Err(e) => {
+			t.Fail("valid whitespace/hex field numbers failed: " + e.Format())
+			return
+		}
+	}
+	t.Equal(wsFd.messages[0].fields[0].number as I64, 7)
+	t.Equal(wsFd.messages[0].fields[1].number as I64, 10)
+	let badInputs = ["syntax = \"proto3\";\nmessage M { int32 a = ; }\n", "syntax = \"proto3\";\nmessage M { int32 a = 1 2; }\n", "syntax = \"proto3\";\nmessage M { int32 a = 12x; }\n"]
+	for src in badInputs {
+		match ParseProto(src) {
+			.Ok(_) => t.Fail("malformed numeric schema must be rejected: " + src)
+			.Err(_) => {}
+		}
+	}
+
+	// Legacy CodegenOptions struct literal (omitting newer defaulted fields) remains compilable and defaulted.
+	let legacy = CodegenOptions{ protobufImport: ""; emitBanner: false }
+	t.Assert(!legacy.emitBanner, "legacy literal emitBanner")
+	t.Assert(legacy.sortMapKeys && legacy.includeWellKnownTypes, "legacy literal backward-compatible defaults")
 }
