@@ -2891,3 +2891,48 @@ fun TestZeroByteEmptyBoundaryStrictParseAndLegacyOptionsLiteral(t: ^testing.Test
 	t.Assert(!legacy.emitBanner, "legacy literal emitBanner")
 	t.Assert(legacy.sortMapKeys && legacy.includeWellKnownTypes, "legacy literal backward-compatible defaults")
 }
+
+@Test
+fun TestGenKitKeywordDriftAndCaseDelegation(t: ^testing.Test) {
+	// Canonical 41-word Lin keyword drift vectors (missing in old protobuf keyword table).
+	t.Equal(ToCamelCase("panic"), "panic_", "keyword panic")
+	t.Equal(ToCamelCase("internal"), "internal_", "keyword internal")
+	t.Equal(ToCamelCase("asm"), "asm_", "keyword asm")
+	t.Equal(ToCamelCase("fixed"), "fixed_", "keyword fixed")
+	t.Equal(ToCamelCase("recover"), "recover_", "keyword recover")
+	t.Equal(ToCamelCase("select"), "select_", "keyword select")
+	t.Equal(ToPascalCase("Self"), "Self_", "reserved type Self")
+
+	// Non-keywords remain unsuffixed.
+	t.Equal(ToCamelCase("null"), "null", "non-keyword null")
+	t.Equal(ToCamelCase("nil"), "nil", "non-keyword nil")
+	t.Equal(ToCamelCase("none"), "none", "non-keyword none")
+
+	// Case options match protobuf legacy behavior.
+	t.Equal(ToPascalCase("user_name"), "UserName", "pascal snake")
+	t.Equal(ToPascalCase("STATUS_OK"), "StatusOk", "pascal all upper")
+	t.Equal(ToPascalCase("9lives"), "V9lives", "pascal digit prefix")
+	t.Equal(ToPascalCase(""), "Unnamed", "pascal empty fallback")
+	t.Equal(ToCamelCase("user_name"), "userName", "camel snake")
+	t.Equal(ToCamelCase("1st_item"), "f_1stItem", "camel digit prefix")
+	t.Equal(ToCamelCase(""), "field_", "camel empty fallback")
+	t.Equal(ToUpperSnakeCase("UserService"), "USER_SERVICE", "upper snake")
+	t.Equal(ToUpperSnakeCase(""), "UNNAMED", "upper snake empty")
+
+	// Generated code escapes drift-word field names and Self message/enum names safely.
+	let driftProto = "syntax = \"proto3\";\nmessage Self {\n  string panic = 1;\n  string internal = 2;\n  string asm = 3;\n  string fixed = 4;\n  string recover = 5;\n  string select = 6;\n}\n"
+	let genCode = match GenerateFromProtoSource("drift.proto", driftProto, CodegenOptions.Default()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("drift-word GenerateFromProtoSource failed: " + e.Format())
+			return
+		}
+	}
+	t.Assert(genCode.Contains("pub struct Self_ {"), "Self struct escaped")
+	t.Assert(genCode.Contains("pub panic_: String"), "panic field escaped")
+	t.Assert(genCode.Contains("pub internal_: String"), "internal field escaped")
+	t.Assert(genCode.Contains("pub asm_: String"), "asm field escaped")
+	t.Assert(genCode.Contains("pub fixed_: String"), "fixed field escaped")
+	t.Assert(genCode.Contains("pub recover_: String"), "recover field escaped")
+	t.Assert(genCode.Contains("pub select_: String"), "select field escaped")
+}

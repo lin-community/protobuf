@@ -9,3 +9,4 @@ license = "Apache-2.0"
 
 [dependencies]
 "lin-community/bytes" = "^0.3.1"
+gen_kit = { pkg = "lin-community/gen-kit", version = ">=0.1.0" }

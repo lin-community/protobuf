@@ -4,6 +4,7 @@ import std.fs
 import std.gen
 import std.os
 import std.strings
+import gen_kit
 
 /// Configuration options for Lin code generation from `.proto` descriptors.
 pub struct CodegenOptions {
@@ -30,200 +31,37 @@ def CodegenOptions {
 // Indentation-Aware Deterministic Code Writer & Identifier Helpers
 // ============================================================================
 
-struct CodeBuf {
-	sb: StringBuilder
-	indent: I64
-}
-
-def CodeBuf {
-	fun New() -> CodeBuf {
-		CodeBuf{ sb: StringBuilder.New(); indent: 0 }
-	}
-
-	fun Indent(var self) {
-		self.indent += 1
-	}
-
-	fun Dedent(var self) {
-		if self.indent > 0 {
-			self.indent -= 1
-		}
-	}
-
-	fun Line(var self, text: String) {
-		if text.Len() == 0 {
-			self.sb.AppendByte(b'\n')
-			return
-		}
-		var i = 0
-		for i < self.indent {
-			self.sb.AppendByte(b'\t')
-			i += 1
-		}
-		self.sb.Append(text)
-		self.sb.AppendByte(b'\n')
-	}
-
-	fun Blank(var self) {
-		self.sb.AppendByte(b'\n')
-	}
-
-	fun Build(self) -> String {
-		self.sb.Build()
-	}
-}
-
-fun IsLinKeyword(s: String) -> Bool {
-	match s {
-		"as" | "box" | "break" | "const" | "continue" | "def" | "defer" | "dyn" => true
-		"else" | "enum" | "extern" | "false" | "for" | "fun" | "if" | "import" => true
-		"in" | "internal" | "is" | "let" | "match" | "pub" | "return" | "self" => true
-		"spawn" | "struct" | "trait" | "true" | "try" | "type" | "unsafe" | "var" => true
-		"where" | "while" => true
-		_ => false
-	}
-}
-
-fun ByteToAsciiUpper(b: U8) -> U8 {
-	if b >= b'a' && b <= b'z' { return b - 32u8 }
-	b
-}
-
-fun ByteToAsciiLower(b: U8) -> U8 {
-	if b >= b'A' && b <= b'Z' { return b + 32u8 }
-	b
-}
-
 /// Converts `snake_case` or `UPPER_SNAKE_CASE` into `PascalCase` (e.g. `user_name` -> `UserName`, `STATUS_OK` -> `StatusOk`).
 pub fun ToPascalCase(name: String) -> String {
-	if name.Len() == 0 { return "Unnamed" }
-	// Detect ALL_CAPS_WITH_UNDERSCORES so `STATUS_ACTIVE` becomes `StatusActive` rather than `STATUSACTIVE`.
-	var hasLower = false
-	var hasUpper = false
-	var ci = 0
-	for ci < name.Len() {
-		let b = name.ByteAt(ci)
-		if b >= b'a' && b <= b'z' {
-			hasLower = true
-		}
-		if b >= b'A' && b <= b'Z' {
-			hasUpper = true
-		}
-		ci += 1
-	}
-	let allUpper = hasUpper && !hasLower
-
-	let sb = StringBuilder.New()
-	var capNext = true
-	var i = 0
-	for i < name.Len() {
-		let b = name.ByteAt(i)
-		if b == b'_' || b == b'-' || b == b'.' {
-			capNext = true
-		} else {
-			if capNext {
-				sb.AppendByte(ByteToAsciiUpper(b))
-				capNext = false
-			} else if allUpper {
-				sb.AppendByte(ByteToAsciiLower(b))
-			} else {
-				sb.AppendByte(b)
-			}
-		}
-		i += 1
-	}
-	let out = sb.Build()
-	if out.Len() == 0 { return "Unnamed" }
-	let first = out.ByteAt(0)
-	if first >= b'0' && first <= b'9' { return "V" + out }
-	if IsLinKeyword(out) { return out + "_" }
-	out
+	gen_kit.ToPascalCaseWith(name, gen_kit.PascalOptions{
+		separators: "_-."
+		lowercaseAcronyms: true
+		digitPrefix: "V"
+		keywordSuffix: "_"
+		fallback: "Unnamed"
+	})
 }
 
 /// Converts a `.proto` field identifier (`user_name`) into a valid Lin `camelCase` field name (`userName`).
 pub fun ToCamelCase(name: String) -> String {
-	if name.Len() == 0 { return "field_" }
-	let sb = StringBuilder.New()
-	var capNext = false
-	var wrote = false
-	var i = 0
-	for i < name.Len() {
-		let b = name.ByteAt(i)
-		if b == b'_' || b == b'-' {
-			if wrote {
-				capNext = true
-			}
-		} else {
-			if !wrote {
-				sb.AppendByte(ByteToAsciiLower(b))
-				wrote = true
-				capNext = false
-			} else if capNext {
-				sb.AppendByte(ByteToAsciiUpper(b))
-				capNext = false
-			} else {
-				sb.AppendByte(b)
-			}
-		}
-		i += 1
-	}
-	let out = sb.Build()
-	if out.Len() == 0 { return "field_" }
-	let first = out.ByteAt(0)
-	if first >= b'0' && first <= b'9' { return "f_" + out }
-	if IsLinKeyword(out) { return out + "_" }
-	out
+	gen_kit.ToCamelCaseWith(name, gen_kit.CamelOptions{
+		separators: "_-"
+		acronymAware: false
+		lowercaseAcronyms: false
+		lowercaseSeparatedTail: false
+		digitPrefix: "f_"
+		keywordSuffix: "_"
+		fallback: "field_"
+	})
 }
 
 /// Converts a `PascalCase` or `snake_case` identifier into `UPPER_SNAKE_CASE` for generated constants.
 pub fun ToUpperSnakeCase(name: String) -> String {
-	if name.Len() == 0 { return "UNNAMED" }
-	let sb = StringBuilder.New()
-	var prevWasLowerOrDigit = false
-	var i = 0
-	for i < name.Len() {
-		let b = name.ByteAt(i)
-		if b == b'_' || b == b'-' || b == b'.' {
-			sb.AppendByte(b'_')
-			prevWasLowerOrDigit = false
-		} else if b >= b'A' && b <= b'Z' {
-			if prevWasLowerOrDigit {
-				sb.AppendByte(b'_')
-			}
-			sb.AppendByte(b)
-			prevWasLowerOrDigit = false
-		} else {
-			sb.AppendByte(ByteToAsciiUpper(b))
-			prevWasLowerOrDigit = b >= b'a' && b <= b'z' || b >= b'0' && b <= b'9'
-		}
-		i += 1
-	}
-	sb.Build()
+	gen_kit.ToUpperSnakeCase(name)
 }
 
 fun QuoteLinStr(s: String) -> String {
-	let sb = StringBuilder.New()
-	sb.AppendByte(b'"')
-	var i = 0
-	for i < s.Len() {
-		let b = s.ByteAt(i)
-		if b == b'"' {
-			sb.Append("\\\"")
-		} else if b == b'\\' {
-			sb.Append("\\\\")
-		} else if b == b'\n' {
-			sb.Append("\\n")
-		} else if b == b'\r' {
-			sb.Append("\\r")
-		} else if b == b'\t' {
-			sb.Append("\\t")
-		} else {
-			sb.AppendByte(b)
-		}
-		i += 1
-	}
-	sb.AppendByte(b'"')
-	sb.Build()
+	gen_kit.QuoteLinString(s)
 }
 
 fun ImportAliasOf(impPath: String) -> String {
@@ -270,7 +108,7 @@ struct GenContext {
 	enumValueVariants: Map[String, String]
 	msgLinNames: Map[String, String]
 	msgDeps: Map[String, List[String]]
-	w: CodeBuf
+	w: gen_kit.CodeWriter
 }
 
 def GenContext {
@@ -292,7 +130,7 @@ def GenContext {
 			enumValueVariants: [:]
 			msgLinNames: [:]
 			msgDeps: [:]
-			w: CodeBuf.New()
+			w: gen_kit.CodeWriter.New()
 		}
 		ctx.RegisterAllTypes()
 		ctx.FinalizeLinNames()

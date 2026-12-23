@@ -9,3 +9,12 @@ rev = "037be1e44bf76b3324f8c0e254c31ed9c33f0b55"
 pkg = "lin-community/bytes"
 version = "0.3.1"
 registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "gen_kit"
+git = "https://github.com/lin-community/gen-kit.git"
+requested = "version:>=0.1.0"
+rev = "71ad6e7ed1c9d996a3b32aad53eb6d0306cccce0"
+pkg = "lin-community/gen-kit"
+version = "0.1.0"
+registry = "https://linlang-dev.github.io/packages"
