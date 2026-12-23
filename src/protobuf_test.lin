@@ -2308,7 +2308,7 @@ fun TestWriterBufferBatchPathsResetAndIndependence(t: ^testing.Test) {
 	w.WriteFixed64Field(4 as I32, 0x0102030405060708u64)
 	let wire = w.Bytes()
 	let wireLen = wire.Len()
-	t.Assert(wireLen > 4000, "expected large wire payload, got " + I64ToString(wireLen))
+	t.Assert(wireLen > 4000, "expected large wire payload, got " + wireLen.ToString())
 
 	var r = ProtoReader.New(wire)
 	var decodedPayload: List[U8] = []
@@ -2360,7 +2360,7 @@ fun TestWriterBufferBatchPathsResetAndIndependence(t: ^testing.Test) {
 					}
 				}
 			}
-			_ => t.Fail("unexpected field " + I64ToString(tag.fieldNumber as I64))
+			_ => t.Fail("unexpected field " + (tag.fieldNumber as I64).ToString())
 		}
 	}
 	t.Assert(BytesEq(decodedPayload, payload), "large bytes payload mismatch")
@@ -2447,7 +2447,7 @@ fun TestWriterBufferBatchPathsResetAndIndependence(t: ^testing.Test) {
 	t.Equal(unpacked.Len(), packed.Len())
 	var pu = 0
 	for pu < unpacked.Len() {
-		t.Assert(unpacked[pu] == packed[pu], "packed int32 mismatch at " + I64ToString(pu as I64))
+		t.Assert(unpacked[pu] == packed[pu], "packed int32 mismatch at " + (pu as I64).ToString())
 		pu += 1
 	}
 	// Fixed32/fixed64 encoders emit exact little-endian bytes via AppendSlice.
@@ -2476,7 +2476,7 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 		let tag = match cur.ReadTag() {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail("unexpected ReadTag error at level " + I64ToString(levels) + ": " + e.Message())
+				t.Fail("unexpected ReadTag error at level " + levels.ToString() + ": " + e.Message())
 				return
 			}
 		}
@@ -2533,7 +2533,7 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 	let schemaDepth = 150
 	var mi = 0
 	for mi < schemaDepth {
-		sb.Append("message M" + I64ToString(mi as I64) + " {")
+		sb.Append("message M" + (mi as I64).ToString() + " {")
 		mi += 1
 	}
 	var mj = 0
@@ -2551,7 +2551,7 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 	okSb.Append("syntax = \"proto3\";")
 	var oi = 0
 	for oi < 12 {
-		okSb.Append("message N" + I64ToString(oi as I64) + " {")
+		okSb.Append("message N" + (oi as I64).ToString() + " {")
 		oi += 1
 	}
 	var oj = 0

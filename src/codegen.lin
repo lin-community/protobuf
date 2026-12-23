@@ -627,7 +627,7 @@ def GenContext {
 			self.w.Line("match self {")
 			self.w.Indent()
 			for v in en.values {
-				self.w.Line("." + ToPascalCase(v.name) + " => " + I64ToString(v.number as I64) + " as I32")
+				self.w.Line("." + ToPascalCase(v.name) + " => " + (v.number as I64).ToString() + " as I32")
 			}
 			self.w.Dedent()
 			self.w.Line("}")
@@ -645,7 +645,7 @@ def GenContext {
 		for v in en.values {
 			if seenNums.Has(v.number) { continue }
 			seenNums.Add(v.number)
-			self.w.Line(I64ToString(v.number as I64) + " => .Ok(." + ToPascalCase(v.name) + ")")
+			self.w.Line((v.number as I64).ToString() + " => .Ok(." + ToPascalCase(v.name) + ")")
 		}
 		self.w.Line("_ => .Err(.InvalidEnumValue(v))")
 		self.w.Dedent()
@@ -846,7 +846,7 @@ def GenContext {
 	}
 
 	fun EmitScalarWriteStmt(var self, writerVar: String, fieldNum: I32, protoType: String, valExpr: String) {
-		let fnStr = I64ToString(fieldNum as I64) + " as I32"
+		let fnStr = (fieldNum as I64).ToString() + " as I32"
 		let method = ScalarWriteFieldMethod(protoType)
 		self.w.Line(writerVar + "." + method + "(" + fnStr + ", " + valExpr + ")")
 	}
@@ -870,7 +870,7 @@ def GenContext {
 	}
 
 	fun EmitMapEntryEncode(var self, f: FieldDescriptor, scope: List[String], kExpr: String, vExpr: String) {
-		let fnStr = I64ToString(f.number as I64) + " as I32"
+		let fnStr = (f.number as I64).ToString() + " as I32"
 		let vRt = self.ResolveType(scope, f.mapValueType)
 		self.w.Line("__ew.Reset()")
 		let kCond = self.EmitNonDefaultCondition(f.mapKeyType, .Scalar, kExpr)
@@ -904,7 +904,7 @@ def GenContext {
 
 	fun EmitFieldEncode(var self, ownerLin: String, scope: List[String], f: FieldDescriptor) {
 		let linField = ToCamelCase(f.name)
-		let fnStr = I64ToString(f.number as I64) + " as I32"
+		let fnStr = (f.number as I64).ToString() + " as I32"
 
 		if f.isMap {
 			self.w.Line("if self." + linField + ".Len() > 0 {")
@@ -1020,7 +1020,7 @@ def GenContext {
 		for f in oo.fields {
 			let varName = ToPascalCase(f.name)
 			let rt = self.ResolveType(scope, f.typeName)
-			let fnStr = I64ToString(f.number as I64) + " as I32"
+			let fnStr = (f.number as I64).ToString() + " as I32"
 			match rt.kind {
 				.Scalar => {
 					self.w.Line("." + varName + "(__v) => w." + ScalarWriteFieldMethod(f.typeName) + "(" + fnStr + ", __v)")
@@ -1109,7 +1109,7 @@ def GenContext {
 
 	fun EmitFieldDecodeArm(var self, ownerLin: String, scope: List[String], f: FieldDescriptor) {
 		let linField = ToCamelCase(f.name)
-		self.w.Line(I64ToString(f.number as I64) + " => {")
+		self.w.Line((f.number as I64).ToString() + " => {")
 		self.w.Indent()
 
 		if f.isMap {
@@ -1245,7 +1245,7 @@ def GenContext {
 		for f in oo.fields {
 			let varName = ToPascalCase(f.name)
 			let rt = self.ResolveType(scope, f.typeName)
-			self.w.Line(I64ToString(f.number as I64) + " => {")
+			self.w.Line((f.number as I64).ToString() + " => {")
 			self.w.Indent()
 			match rt.kind {
 				.Scalar => {
@@ -1563,7 +1563,7 @@ fun ComputeUniqueLinName(base: String, used: Set[String]) -> String {
 	var suffix = 2
 	var done = false
 	for !done {
-		let candidate = base + "_" + I64ToString(suffix)
+		let candidate = base + "_" + suffix.ToString()
 		if !used.Has(candidate) { return candidate }
 		suffix += 1
 	}
@@ -1984,7 +1984,7 @@ fun OutputFileNameForProto(protoPath: String, usedNames: Set[String]) -> String 
 	var candidate = base + ".pb.gen.lin"
 	var suffix = 1
 	for usedNames.Has(candidate) {
-		candidate = base + "_" + I64ToString(suffix) + ".pb.gen.lin"
+		candidate = base + "_" + suffix.ToString() + ".pb.gen.lin"
 		suffix += 1
 	}
 	usedNames.Add(candidate)
@@ -2143,7 +2143,7 @@ pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 			}
 			.Err(err) => {
 				let loc = if err.file.Len() > 0 { err.file } else { p }
-				os.WriteStderr(loc + ":" + I64ToString(err.line) + ": " + err.message + "\n")
+				os.WriteStderr(loc + ":" + err.line.ToString() + ": " + err.message + "\n")
 				return 1
 			}
 		}

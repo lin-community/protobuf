@@ -124,13 +124,13 @@ def ProtoError {
 		match self {
 			.UnexpectedEof => "protobuf: unexpected end of input"
 			.VarintOverflow => "protobuf: varint exceeds 64-bit / 10-byte limit"
-			.InvalidWireType(wt) => "protobuf: invalid wire type " + I64ToString(wt as I64)
-			.InvalidFieldNumber(n) => "protobuf: invalid field number " + I64ToString(n as I64)
-			.InvalidLength(len) => "protobuf: invalid length " + I64ToString(len)
+			.InvalidWireType(wt) => "protobuf: invalid wire type " + (wt as I64).ToString()
+			.InvalidFieldNumber(n) => "protobuf: invalid field number " + (n as I64).ToString()
+			.InvalidLength(len) => "protobuf: invalid length " + len.ToString()
 			.RecursionLimitExceeded => "protobuf: recursion limit exceeded"
 			.InvalidUtf8 => "protobuf: invalid UTF-8 string payload"
-			.UnexpectedWireType(fnum, exp, got) => "protobuf: field " + I64ToString(fnum as I64) + " expected wire type " + exp.Name() + ", got " + got.Name()
-			.InvalidEnumValue(v) => "protobuf: invalid enum value " + I64ToString(v as I64)
+			.UnexpectedWireType(fnum, exp, got) => "protobuf: field " + (fnum as I64).ToString() + " expected wire type " + exp.Name() + ", got " + got.Name()
+			.InvalidEnumValue(v) => "protobuf: invalid enum value " + (v as I64).ToString()
 			.Custom(msg) => "protobuf: " + msg
 		}
 	}
@@ -167,7 +167,7 @@ pub fun ValidateFieldNumber(fieldNum: I32) -> Unit ! ProtoError {
 		return .Err(.InvalidFieldNumber(fieldNum))
 	}
 	if fieldNum >= RESERVED_RANGE_START && fieldNum <= RESERVED_RANGE_END {
-		return .Err(.Custom("protobuf: field number " + I64ToString(fieldNum as I64) + " is in reserved range 19000..19999"))
+		return .Err(.Custom("protobuf: field number " + (fieldNum as I64).ToString() + " is in reserved range 19000..19999"))
 	}
 	.Ok(.())
 }
@@ -1299,7 +1299,7 @@ def ProtoReader {
 					if innerTag.wireType == .EndGroup {
 						self.depth -= 1
 						if fieldNumber > 0 as I32 && innerTag.fieldNumber != fieldNumber {
-							return .Err(.Custom("protobuf: mismatched group end tag: expected field " + I64ToString(fieldNumber as I64) + ", got " + I64ToString(innerTag.fieldNumber as I64)))
+							return .Err(.Custom("protobuf: mismatched group end tag: expected field " + (fieldNumber as I64).ToString() + ", got " + (innerTag.fieldNumber as I64).ToString()))
 						}
 						return .Ok(.())
 					}

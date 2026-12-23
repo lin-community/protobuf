@@ -163,7 +163,7 @@ pub struct ParseError {
 def ParseError {
 	/// Formats this error as `file:line:col: message` (or `line:col: message` if `file` is empty).
 	pub fun Format(self) -> String {
-		let loc = I64ToString(self.line) + ":" + I64ToString(self.col)
+		let loc = self.line.ToString() + ":" + self.col.ToString()
 		if self.file.Len() > 0 { return self.file + ":" + loc + ": " + self.message }
 		loc + ": " + self.message
 	}
@@ -940,10 +940,10 @@ def Parser {
 
 	fun ValidateFieldNumber(self, tok: Token, num: I32) -> Unit ! ParseError {
 		if num < 1 as I32 || num > MAX_FIELD_NUMBER {
-			return .Err(self.ErrAt(tok, "field number " + I64ToString(num as I64) + " out of valid range 1..536870911"))
+			return .Err(self.ErrAt(tok, "field number " + (num as I64).ToString() + " out of valid range 1..536870911"))
 		}
 		if num >= RESERVED_RANGE_START && num <= RESERVED_RANGE_END {
-			return .Err(self.ErrAt(tok, "field number " + I64ToString(num as I64) + " is in protobuf reserved range 19000..19999"))
+			return .Err(self.ErrAt(tok, "field number " + (num as I64).ToString() + " is in protobuf reserved range 19000..19999"))
 		}
 		.Ok(.())
 	}
@@ -1087,7 +1087,7 @@ def Parser {
 						file: self.file
 						line: v.line
 						col: 1
-						message: "duplicate enum number " + I64ToString(v.number as I64) + " in enum '" + nameTok.text + "' (set option allow_alias = true to allow aliases)"
+						message: "duplicate enum number " + (v.number as I64).ToString() + " in enum '" + nameTok.text + "' (set option allow_alias = true to allow aliases)"
 					})
 				}
 				seenNums.Add(v.number)
@@ -1212,7 +1212,7 @@ def Parser {
 
 	fun ParseMessageDecl(var self) -> MessageDescriptor ! ParseError {
 		if self.depth >= MAX_MESSAGE_NESTING_DEPTH {
-			return .Err(self.ErrAt(self.Cur(), "message nesting depth exceeds limit " + I64ToString(MAX_MESSAGE_NESTING_DEPTH)))
+			return .Err(self.ErrAt(self.Cur(), "message nesting depth exceeds limit " + MAX_MESSAGE_NESTING_DEPTH.ToString()))
 		}
 		self.depth += 1
 		let start = try self.ExpectWord("message")
@@ -1251,7 +1251,7 @@ def Parser {
 							file: self.file
 							line: f.line
 							col: 1
-							message: "duplicate field number " + I64ToString(f.number as I64) + " in message '" + nameTok.text + "'"
+							message: "duplicate field number " + (f.number as I64).ToString() + " in message '" + nameTok.text + "'"
 						})
 					}
 					if seenFieldNames.Has(f.name) {
@@ -1275,7 +1275,7 @@ def Parser {
 						file: self.file
 						line: mf.line
 						col: 1
-						message: "duplicate field number " + I64ToString(mf.number as I64) + " in message '" + nameTok.text + "'"
+						message: "duplicate field number " + (mf.number as I64).ToString() + " in message '" + nameTok.text + "'"
 					})
 				}
 				if seenFieldNames.Has(mf.name) {
@@ -1324,7 +1324,7 @@ def Parser {
 					file: self.file
 					line: fld.line
 					col: 1
-					message: "duplicate field number " + I64ToString(fld.number as I64) + " in message '" + nameTok.text + "'"
+					message: "duplicate field number " + (fld.number as I64).ToString() + " in message '" + nameTok.text + "'"
 				})
 			}
 			if seenFieldNames.Has(fld.name) {
