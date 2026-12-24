@@ -1,0 +1,286 @@
+import std.fs
+import std.gen
+import std.os
+import std.strings
+import gen_kit
+
+/// Generates idiomatic pure-Lin source code from a parsed `.proto` `FileDescriptor`.
+///
+/// Validates all field/map value types before generating code. Prefer `TryGenerateFile`
+/// when the descriptor may reference unresolved external/imported types.
+///
+/// # Panics
+///
+/// Panics with an explicit diagnostic if the descriptor contains unresolved field or map
+/// value types (PB-OPT-3); use `TryGenerateFile` to receive a `ParseError` instead.
+pub fun GenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> String {
+	match TryGenerateFile(fd, opts) {
+		.Ok(code) => code
+		.Err(err) => panic ("protobuf: code generation failed: " + err.Format())
+	}
+}
+
+/// Validates and generates idiomatic pure-Lin source code from a parsed `.proto` `FileDescriptor`.
+///
+/// Returns an explicit `ParseError` diagnostic when any field or map value references an
+/// unresolved type (for example an external/imported message that was not provided).
+pub fun TryGenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> String ! ParseError {
+	var ctx = GenContext.New(fd, opts)
+	try ctx.ValidateAllTypes()
+	ctx.BuildMsgDependencyGraph()
+	.Ok(ctx.Generate())
+}
+
+/// Parses `.proto` source text and generates Lin source code using the provided `CodegenOptions`.
+pub fun GenerateFromProtoSource(fileName: String, protoSource: String, opts: CodegenOptions) -> String ! ParseError {
+	let fd = try ParseProtoNamed(fileName, protoSource)
+	TryGenerateFile(fd, opts)
+}
+
+/// Parses `.proto` source text and generates Lin source code using `CodegenOptions.Default()`.
+pub fun GenerateFromProtoSourceDefault(fileName: String, protoSource: String) -> String ! ParseError {
+	GenerateFromProtoSource(fileName, protoSource, CodegenOptions.Default())
+}
+
+/// Multi-file `.proto` import code generation with a cross-file symbol table.
+///
+/// Loads all supplied `.proto` sources, resolves `import` edges relative to the importing
+/// file and normalized map keys, rejects missing imports and import cycles, resolves
+/// qualified (`package.Msg`, `.package.Msg`) and nested cross-package references, and emits
+/// one combined Lin source module containing all reachable files in dependency order with
+/// the entry file's declarations last. `CodegenOptions.Default().includeWellKnownTypes`
+/// auto-provides minimal `Timestamp`/`Duration`/`Empty`/`Any` definitions when their
+/// `google/protobuf/*.proto` files are imported and not supplied in `files`.
+pub fun GenerateFromFiles(files: Map[String, String], entryFile: String) -> String ! ParseError {
+	GenerateFromFilesWithOptions(files, entryFile, CodegenOptions.Default())
+}
+
+/// Multi-file generation variant with explicit `CodegenOptions`.
+pub fun GenerateFromFilesWithOptions(files: Map[String, String], entryFile: String, opts: CodegenOptions) -> String ! ParseError {
+	var reg = try SchemaRegistry.Load(files, opts)
+	let entryNorm = NormalizeProtoPath(entryFile)
+	if !reg.descriptors.Has(entryNorm) {
+		return .Err(ParseError{
+			file: entryFile
+			line: 1
+			col: 1
+			message: "entry proto file '" + entryFile + "' not found in source map"
+		})
+	}
+	try reg.VisitClosure(entryNorm)
+	let fds = reg.ReachableDescriptors()
+	let entryFd = match reg.descriptors.Get(entryNorm) {
+		.Some(fd) => fd
+		.None => {
+			return .Err(ParseError{
+				file: entryFile
+				line: 1
+				col: 1
+				message: "entry proto file '" + entryFile + "' not found in source map"
+			})
+		}
+	}
+	var ctx = GenContext.NewWithFiles(entryFd, fds, opts)
+	try ctx.ValidateAllTypes()
+	ctx.BuildMsgDependencyGraph()
+	ctx.fd = entryFd
+	.Ok(ctx.GenerateAll(fds))
+}
+
+fun OutputFileNameForProto(protoPath: String, usedNames: Set[String]) -> String {
+	let norm = protoPath.Replace("\\", "/")
+	var lastSlash = -1
+	var i = 0
+	for i < norm.Len() {
+		if norm.ByteAt(i) == b'/' {
+			lastSlash = i
+		}
+		i += 1
+	}
+	var base = if lastSlash >= 0 { norm.Slice(lastSlash + 1, norm.Len()) } else { norm }
+	if base.EndsWith(".proto") {
+		base = base.Slice(0, base.Len() - 6)
+	}
+	if base.Len() == 0 {
+		base = "schema"
+	}
+	var candidate = base + ".pb.gen.lin"
+	var suffix = 1
+	for usedNames.Has(candidate) {
+		candidate = base + "_" + suffix.ToString() + ".pb.gen.lin"
+		suffix += 1
+	}
+	usedNames.Add(candidate)
+	candidate
+}
+
+/// Generates Lin source files for a map of `protoPath -> protoSource`, packaging outputs and
+/// source-mapped diagnostics into a `std.gen.GenOutput` (deterministic sorted path order).
+pub fun GenerateFiles(protoFiles: Map[String, String], opts: CodegenOptions) -> gen.GenOutput {
+	var out = gen.GenOutput.New()
+	var keys = protoFiles.Keys()
+	keys.Sort()
+	let usedOutNames: Set[String] = []
+	for path in keys {
+		let src = protoFiles.GetOr(path, "")
+		match GenerateFromProtoSource(path, src, opts) {
+			.Ok(code) => {
+				let outRel = OutputFileNameForProto(path, usedOutNames)
+				out.AddFile(outRel, code)
+			}
+			.Err(err) => {
+				out.Error(if err.file.Len() > 0 { err.file } else { path }, err.line, err.message)
+			}
+		}
+	}
+	out
+}
+
+fun EmitOutputAndExitCode(out: gen.GenOutput, outputDir: String, diagOutPath: String) -> I64 {
+	match out.EmitTo(outputDir, diagOutPath) {
+		.Ok(status) => status.ExitCode()
+		.Err(err) => {
+			os.WriteStderr("protobuf: failed to emit generated files: " + err.ToString() + "\n")
+			1
+		}
+	}
+}
+
+/// Runs the protobuf `std.gen` generator against an explicit `std.gen.GenInput` context,
+/// writing `.pb.gen.lin` outputs and diagnostics. Returns `0` on success or `1` on error.
+pub fun RunInput(inp: gen.GenInput, opts: CodegenOptions) -> I64 {
+	var out = gen.GenOutput.New()
+	if inp.inputs.Len() == 0 {
+		out.Error("lin.toml", 1, "protobuf generator requires at least one .proto file in [[generators]] inputs")
+		return EmitOutputAndExitCode(out, inp.outputDir, inp.diagOutPath)
+	}
+
+	let protoMap: Map[String, String] = [:]
+	for path in inp.inputs {
+		match fs.ReadText(path) {
+			.Ok(text) => protoMap.Set(path, text)
+			.Err(_) => out.Error(path, 1, "failed to read .proto input file: " + path)
+		}
+	}
+	if out.diagnostics.Len() > 0 {
+		return EmitOutputAndExitCode(out, inp.outputDir, inp.diagOutPath)
+	}
+
+	let genOut = GenerateFiles(protoMap, opts)
+	EmitOutputAndExitCode(genOut, inp.outputDir, inp.diagOutPath)
+}
+
+/// Entrypoint helper for `lin.toml` `[[generators]]` (`phase = "pre"`) and standalone CLI usage.
+/// Supports `LIN_GEN_*` environment variables as well as `--in <file.proto>`, `--out-dir <dir>`,
+/// `--out <file.lin>`, `--import <mod>`, `--no-banner`, and `--stdout` flags.
+pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
+	var opts = defaultOpts
+	var inp = match gen.ReadInput() {
+		.Ok(v) => v
+		.Err(e) => {
+			os.WriteStderr("protobuf: failed to read generator input: " + e.ToString() + "\n")
+			return 1
+		}
+	}
+	let args = os.Args()
+	let cliInputs: List[String] = []
+	var singleOutFile = ""
+	var toStdout = false
+
+	let envImport = os.Env("LIN_PROTO_IMPORT").Trim()
+	if envImport.Len() > 0 {
+		opts.protobufImport = envImport
+	}
+
+	var i = 1
+	for i < args.Len() {
+		let a = args[i]
+		if (a == "--in" || a == "-i") && i + 1 < args.Len() {
+			cliInputs.Push(args[i + 1])
+			i += 2
+		} else if a == "--out-dir" && i + 1 < args.Len() {
+			inp.outputDir = args[i + 1]
+			i += 2
+		} else if (a == "--out" || a == "-o") && i + 1 < args.Len() {
+			singleOutFile = args[i + 1]
+			i += 2
+		} else if a == "--import" && i + 1 < args.Len() {
+			opts.protobufImport = args[i + 1]
+			i += 2
+		} else if a == "--no-banner" {
+			opts.emitBanner = false
+			i += 1
+		} else if a == "--stdout" {
+			toStdout = true
+			i += 1
+		} else if a == "--in" || a == "-i" || a == "--out-dir" || a == "--out" || a == "-o" || a == "--import" {
+			os.WriteStderr("protobuf: missing value for option " + a + "\n")
+			return 1
+		} else if a.EndsWith(".proto") {
+			cliInputs.Push(a)
+			i += 1
+		} else {
+			i += 1
+		}
+	}
+
+	if cliInputs.Len() > 0 {
+		inp.inputs = cliInputs
+	}
+
+	if singleOutFile.Len() > 0 && inp.inputs.Len() > 1 {
+		os.WriteStderr("protobuf: --out requires exactly one input .proto file; use --out-dir for multiple inputs\n")
+		return 1
+	}
+	if toStdout && inp.inputs.Len() > 1 {
+		os.WriteStderr("protobuf: --stdout requires exactly one input .proto file; use --out-dir for multiple inputs\n")
+		return 1
+	}
+
+	if toStdout || singleOutFile.Len() > 0 && inp.inputs.Len() == 1 {
+		if inp.inputs.Len() == 0 {
+			os.WriteStderr("protobuf: no input .proto file specified\n")
+			return 1
+		}
+		let p = inp.inputs[0]
+		let src = match fs.ReadText(p) {
+			.Ok(t) => t
+			.Err(e) => {
+				os.WriteStderr("protobuf: failed to read input '" + p + "': " + e.ToString() + "\n")
+				return 1
+			}
+		}
+		match GenerateFromProtoSource(p, src, opts) {
+			.Ok(code) => {
+				if toStdout {
+					os.WriteStdout(code)
+					return 0
+				}
+				match fs.WriteText(singleOutFile, code) {
+					.Ok(_) => return 0
+					.Err(e) => {
+						os.WriteStderr("protobuf: failed to write output '" + singleOutFile + "': " + e.ToString() + "\n")
+						return 1
+					}
+				}
+			}
+			.Err(err) => {
+				let loc = if err.file.Len() > 0 { err.file } else { p }
+				os.WriteStderr(loc + ":" + err.line.ToString() + ": " + err.message + "\n")
+				return 1
+			}
+		}
+	}
+
+	RunInput(inp, opts)
+}
+
+/// Standard `pub fun Main() -> I64 { protobuf.RunCli() }` entrypoint for `lin.toml` `[[generators]]` (`phase = "pre"`).
+pub fun RunCli() -> I64 {
+	RunCliWithOptions(CodegenOptions.Default())
+}
+
+/// Alias for `RunCli()` matching `lin-community/derive` generator conventions.
+pub fun RunGenerator() -> I64 {
+	RunCli()
+}

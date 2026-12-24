@@ -1012,7 +1012,7 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "__PB_DIR__" }
-		"lin-community/bytes" = "^0.3.1"
+		"lin-community/bytes" = ">=0.3.1"
 		"""
 	let tomlSrc = tomlTemplate.Replace("__PB_DIR__", relPbDir)
 	let testSrc = """
@@ -1235,7 +1235,7 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "__PB_DIR__" }
-		"lin-community/bytes" = "^0.3.1"
+		"lin-community/bytes" = ">=0.3.1"
 
 		[[generators]]
 		name = "pb"
@@ -1768,7 +1768,7 @@ fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \"^0.3.1\"\n"
+		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \">=0.3.1\"\n"
 	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None, "write lin.toml")
 	let mainSrc = "import protobuf\n\npub fun Main() -> I64 {\n\tprotobuf.RunCli()\n}\n"
 	t.Assert(fs.WriteText(proj + "/src/main.lin", mainSrc).Ok() != .None, "write main.lin")
@@ -2105,7 +2105,7 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \"^0.3.1\"\n"
+		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \">=0.3.1\"\n"
 	let testSrc = """
 		@file:When(BuildTarget.IS_TEST)
 
@@ -2821,7 +2821,7 @@ fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \"^0.3.1\"\n"
+		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \">=0.3.1\"\n"
 	let testSrc = "@file:When(BuildTarget.IS_TEST)\n\nimport protobuf\nimport std.testing\n\n@Test\nfun TestGeneratedMultiFileRuntime(t: ^testing.Test) {\n\tvar app = App.New()\n\tapp.header = .Some(Envelope_Header{ key: \"hdr\"; version: 9 as I32 })\n\tlet bytes = app.EncodeProto()\n\tlet dec = match App.DecodeProto(bytes) {\n\t\t.Ok(v) => v\n\t\t.Err(e) => {\n\t\t\tt.Fail(e.Message())\n\t\t\treturn\n\t\t}\n\t}\n\tmatch dec.header {\n\t\t.Some(h) => {\n\t\t\tt.Equal(h.key, \"hdr\")\n\t\t\tt.Equal(h.version as I64, 9)\n\t\t}\n\t\t.None => t.Fail(\"expected decoded cross-file header\")\n\t}\n}\n"
 	t.Assert(fs.WriteText(projDir + "/lin.toml", tomlSrc).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/app.pb.gen.lin", generated).Ok() != .None)

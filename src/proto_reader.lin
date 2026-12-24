@@ -1,0 +1,508 @@
+import bytes
+
+import core.mem
+
+def ProtoWriter {
+	/// Creates a new empty `ProtoWriter`.
+	pub fun New() -> ProtoWriter {
+		ProtoWriter{ buf: List[U8].WithCapacity(INITIAL_WRITER_CAPACITY) }
+	}
+
+	/// Returns the number of bytes written so far.
+
+	pub fun Len(self) -> I64 {
+		self.buf.Len()
+	}
+
+	/// Clears all written bytes while keeping the writer reusable.
+
+	pub fun Reset(var self) {
+		self.buf.Clear()
+	}
+
+	/// Returns a copy of the encoded bytes accumulated in this writer.
+
+	pub fun Bytes(self) -> List[U8] {
+		let out: List[U8] = List[U8].WithCapacity(self.buf.Len())
+		out.AppendAll(self.buf)
+		out
+	}
+
+	/// Appends an unsigned 64-bit integer as a base-128 varint (1 to 10 bytes).
+
+	pub fun WriteVarint(var self, val: U64) {
+		var v = val
+		for v >= 0x80u64 {
+			self.buf.Push((v & 0x7Fu64 | 0x80u64) as U8)
+			v = v >> 7u64
+		}
+		self.buf.Push(v as U8)
+	}
+
+	/// Appends a signed 32-bit `int32` varint (negative values sign-extended to 64 bits per protobuf spec).
+
+	pub fun WriteInt32(var self, val: I32) {
+		self.WriteVarint(val as I64 as U64)
+	}
+
+	/// Appends a signed 64-bit `int64` varint.
+
+	pub fun WriteInt64(var self, val: I64) {
+		self.WriteVarint(val as U64)
+	}
+
+	/// Appends an unsigned 32-bit `uint32` varint.
+
+	pub fun WriteUInt32(var self, val: U32) {
+		self.WriteVarint(val as U64)
+	}
+
+	/// Appends an unsigned 64-bit `uint64` varint.
+
+	pub fun WriteUInt64(var self, val: U64) {
+		self.WriteVarint(val)
+	}
+
+	/// Appends a ZigZag-encoded `sint32` varint.
+
+	pub fun WriteSInt32(var self, val: I32) {
+		self.WriteVarint(ZigZagEncode32(val) as U64)
+	}
+
+	/// Appends a ZigZag-encoded `sint64` varint.
+
+	pub fun WriteSInt64(var self, val: I64) {
+		self.WriteVarint(ZigZagEncode64(val))
+	}
+
+	/// Appends a `bool` varint (`0` or `1`).
+
+	pub fun WriteBool(var self, val: Bool) {
+		self.buf.Push(if val { 1u8 } else { 0u8 })
+	}
+
+	/// Appends a 32-bit little-endian `fixed32` integer.
+
+	pub fun WriteFixed32(var self, val: U32) {
+		let b: Array[U8, 4] = [(val & 0xFFu32) as U8, (val >> 8u32 & 0xFFu32) as U8, (val >> 16u32 & 0xFFu32) as U8, (val >> 24u32 & 0xFFu32) as U8]
+		self.buf.AppendSlice(b.AsSlice())
+	}
+
+	/// Appends a signed 32-bit little-endian `sfixed32` integer.
+
+	pub fun WriteSFixed32(var self, val: I32) {
+		self.WriteFixed32(val as U32)
+	}
+
+	/// Appends a 64-bit little-endian `fixed64` integer.
+
+	pub fun WriteFixed64(var self, val: U64) {
+		let b: Array[U8, 8] = [(val & 0xFFu64) as U8, (val >> 8u64 & 0xFFu64) as U8, (val >> 16u64 & 0xFFu64) as U8, (val >> 24u64 & 0xFFu64) as U8, (val >> 32u64 & 0xFFu64) as U8, (val >> 40u64 & 0xFFu64) as U8, (val >> 48u64 & 0xFFu64) as U8, (val >> 56u64 & 0xFFu64) as U8]
+		self.buf.AppendSlice(b.AsSlice())
+	}
+
+	/// Appends a signed 64-bit little-endian `sfixed64` integer.
+
+	pub fun WriteSFixed64(var self, val: I64) {
+		self.WriteFixed64(val as U64)
+	}
+
+	/// Appends an IEEE-754 32-bit little-endian `float`.
+
+	pub fun WriteFloat(var self, val: F32) {
+		self.WriteFixed32(F32ToBits(val))
+	}
+
+	/// Appends an IEEE-754 64-bit little-endian `double`.
+
+	pub fun WriteDouble(var self, val: F64) {
+		self.WriteFixed64(F64ToBits(val))
+	}
+
+	/// Appends a protobuf field tag `(fieldNum << 3) | wireType`.
+	///
+	/// # Panics
+	///
+	/// Panics if `fieldNum` is invalid or in the reserved `19000..19999` range.
+	/// Use `TryWriteTag` for error handling (this method delegates to it internally).
+
+	pub fun WriteTag(var self, fieldNum: I32, wireType: WireType) {
+		match self.TryWriteTag(fieldNum, wireType) {
+			.Ok(_) => {}
+			.Err(e) => panic e.Message()
+		}
+	}
+
+	/// Validates `fieldNum` and appends a protobuf field tag.
+
+	pub fun TryWriteTag(var self, fieldNum: I32, wireType: WireType) -> Unit ! ProtoError {
+		let raw = try TryTag(fieldNum, wireType)
+		self.WriteVarint(raw)
+		.Ok(.())
+	}
+
+	/// Appends raw bytes without a length prefix.
+
+	pub fun WriteRawBytes(var self, data: List[U8]) {
+		let n = data.Len()
+		if n == 0 { return }
+		self.buf.Reserve(n)
+		self.buf.AppendSlice(data[0..n])
+	}
+
+	/// Appends a length-delimited byte slice (varint length followed by payload bytes).
+
+	pub fun WriteBytes(var self, data: List[U8]) {
+		self.WriteVarint(data.Len() as U64)
+		self.WriteRawBytes(data)
+	}
+
+	/// Appends a length-delimited UTF-8 string (varint byte length followed by UTF-8 bytes).
+
+	pub fun WriteString(var self, s: String) {
+		let n = s.Len()
+		self.WriteVarint(n as U64)
+		if n == 0 { return }
+		self.buf.Reserve(n)
+		self.buf.AppendSlice(s.Bytes())
+	}
+
+	/// Appends an already-encoded submessage payload with its varint length prefix.
+
+	pub fun WriteMessageBytes(var self, encoded: List[U8]) {
+		self.WriteBytes(encoded)
+	}
+
+	// --- Tagged Field Convenience Writers ---
+	//
+	// All `Write*Field` helpers below validate their field number via `WriteTag` and therefore
+	// panic on invalid or reserved field numbers (matching `WriteTag`). Call `TryWriteTag` first
+	// when the field number comes from untrusted input.
+
+	/// Writes a tagged `int32` field.
+
+	pub fun WriteInt32Field(var self, fieldNum: I32, val: I32) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteInt32(val)
+	}
+
+	/// Writes a tagged `int64` field.
+
+	pub fun WriteInt64Field(var self, fieldNum: I32, val: I64) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteInt64(val)
+	}
+
+	/// Writes a tagged `uint32` field.
+
+	pub fun WriteUInt32Field(var self, fieldNum: I32, val: U32) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteUInt32(val)
+	}
+
+	/// Writes a tagged `uint64` field.
+
+	pub fun WriteUInt64Field(var self, fieldNum: I32, val: U64) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteUInt64(val)
+	}
+
+	/// Writes a tagged `sint32` field.
+
+	pub fun WriteSInt32Field(var self, fieldNum: I32, val: I32) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteSInt32(val)
+	}
+
+	/// Writes a tagged `sint64` field.
+
+	pub fun WriteSInt64Field(var self, fieldNum: I32, val: I64) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteSInt64(val)
+	}
+
+	/// Writes a tagged `bool` field.
+
+	pub fun WriteBoolField(var self, fieldNum: I32, val: Bool) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteBool(val)
+	}
+
+	/// Writes a tagged `enum` field (encoded as signed 32-bit varint).
+
+	pub fun WriteEnumField(var self, fieldNum: I32, val: I32) {
+		self.WriteTag(fieldNum, .Varint)
+		self.WriteInt32(val)
+	}
+
+	/// Writes a tagged `fixed32` field.
+
+	pub fun WriteFixed32Field(var self, fieldNum: I32, val: U32) {
+		self.WriteTag(fieldNum, .Fixed32)
+		self.WriteFixed32(val)
+	}
+
+	/// Writes a tagged `sfixed32` field.
+
+	pub fun WriteSFixed32Field(var self, fieldNum: I32, val: I32) {
+		self.WriteTag(fieldNum, .Fixed32)
+		self.WriteSFixed32(val)
+	}
+
+	/// Writes a tagged `fixed64` field.
+
+	pub fun WriteFixed64Field(var self, fieldNum: I32, val: U64) {
+		self.WriteTag(fieldNum, .Fixed64)
+		self.WriteFixed64(val)
+	}
+
+	/// Writes a tagged `sfixed64` field.
+
+	pub fun WriteSFixed64Field(var self, fieldNum: I32, val: I64) {
+		self.WriteTag(fieldNum, .Fixed64)
+		self.WriteSFixed64(val)
+	}
+
+	/// Writes a tagged `float` field.
+
+	pub fun WriteFloatField(var self, fieldNum: I32, val: F32) {
+		self.WriteTag(fieldNum, .Fixed32)
+		self.WriteFloat(val)
+	}
+
+	/// Writes a tagged `double` field.
+
+	pub fun WriteDoubleField(var self, fieldNum: I32, val: F64) {
+		self.WriteTag(fieldNum, .Fixed64)
+		self.WriteDouble(val)
+	}
+
+	/// Writes a tagged `string` field.
+
+	pub fun WriteStringField(var self, fieldNum: I32, val: String) {
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteString(val)
+	}
+
+	/// Writes a tagged `bytes` field.
+
+	pub fun WriteBytesField(var self, fieldNum: I32, val: List[U8]) {
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteBytes(val)
+	}
+
+	/// Writes a tagged length-delimited submessage field.
+
+	pub fun WriteMessageField(var self, fieldNum: I32, encoded: List[U8]) {
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteBytes(encoded)
+	}
+
+	// --- Packed Repeated Field Writers ---
+
+	/// Writes a packed repeated `varint` (`uint64`) field (no-op if `vals` is empty).
+
+	pub fun WritePackedVarint(var self, fieldNum: I32, vals: List[U64]) {
+		if vals.Len() == 0 { return }
+		var total: I64 = 0
+		for v in vals {
+			total += VarintEncodedLen(v)
+		}
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteVarint(v)
+		}
+	}
+
+	/// Writes a packed repeated `int32` field (no-op if `vals` is empty).
+
+	pub fun WritePackedInt32(var self, fieldNum: I32, vals: List[I32]) {
+		if vals.Len() == 0 { return }
+		var total: I64 = 0
+		for v in vals {
+			total += VarintEncodedLen(v as I64 as U64)
+		}
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteInt32(v)
+		}
+	}
+
+	/// Writes a packed repeated `int64` field (no-op if `vals` is empty).
+
+	pub fun WritePackedInt64(var self, fieldNum: I32, vals: List[I64]) {
+		if vals.Len() == 0 { return }
+		var total: I64 = 0
+		for v in vals {
+			total += VarintEncodedLen(v as U64)
+		}
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteInt64(v)
+		}
+	}
+
+	/// Writes a packed repeated `uint32` field (no-op if `vals` is empty).
+
+	pub fun WritePackedUInt32(var self, fieldNum: I32, vals: List[U32]) {
+		if vals.Len() == 0 { return }
+		var total: I64 = 0
+		for v in vals {
+			total += VarintEncodedLen(v as U64)
+		}
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteUInt32(v)
+		}
+	}
+
+	/// Writes a packed repeated `uint64` field (no-op if `vals` is empty).
+
+	pub fun WritePackedUInt64(var self, fieldNum: I32, vals: List[U64]) {
+		self.WritePackedVarint(fieldNum, vals)
+	}
+
+	/// Writes a packed repeated `sint32` field (no-op if `vals` is empty).
+
+	pub fun WritePackedSInt32(var self, fieldNum: I32, vals: List[I32]) {
+		if vals.Len() == 0 { return }
+		var total: I64 = 0
+		for v in vals {
+			total += VarintEncodedLen(ZigZagEncode32(v) as U64)
+		}
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteSInt32(v)
+		}
+	}
+
+	/// Writes a packed repeated `sint64` field (no-op if `vals` is empty).
+
+	pub fun WritePackedSInt64(var self, fieldNum: I32, vals: List[I64]) {
+		if vals.Len() == 0 { return }
+		var total: I64 = 0
+		for v in vals {
+			total += VarintEncodedLen(ZigZagEncode64(v))
+		}
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(total as U64)
+		self.buf.Reserve(total)
+		for v in vals {
+			self.WriteSInt64(v)
+		}
+	}
+
+	/// Writes a packed repeated `bool` field (no-op if `vals` is empty).
+
+	pub fun WritePackedBool(var self, fieldNum: I32, vals: List[Bool]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint(vals.Len() as U64)
+		self.buf.Reserve(vals.Len())
+		for v in vals {
+			self.WriteBool(v)
+		}
+	}
+
+	/// Writes a packed repeated `fixed32` field (no-op if `vals` is empty).
+
+	pub fun WritePackedFixed32(var self, fieldNum: I32, vals: List[U32]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint((vals.Len() * 4) as U64)
+		self.buf.Reserve(vals.Len() * 4)
+		for v in vals {
+			self.WriteFixed32(v)
+		}
+	}
+
+	/// Writes a packed repeated `sfixed32` field (no-op if `vals` is empty).
+
+	pub fun WritePackedSFixed32(var self, fieldNum: I32, vals: List[I32]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint((vals.Len() * 4) as U64)
+		self.buf.Reserve(vals.Len() * 4)
+		for v in vals {
+			self.WriteSFixed32(v)
+		}
+	}
+
+	/// Writes a packed repeated `fixed64` field (no-op if `vals` is empty).
+
+	pub fun WritePackedFixed64(var self, fieldNum: I32, vals: List[U64]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint((vals.Len() * 8) as U64)
+		self.buf.Reserve(vals.Len() * 8)
+		for v in vals {
+			self.WriteFixed64(v)
+		}
+	}
+
+	/// Writes a packed repeated `sfixed64` field (no-op if `vals` is empty).
+
+	pub fun WritePackedSFixed64(var self, fieldNum: I32, vals: List[I64]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint((vals.Len() * 8) as U64)
+		self.buf.Reserve(vals.Len() * 8)
+		for v in vals {
+			self.WriteSFixed64(v)
+		}
+	}
+
+	/// Writes a packed repeated `float` field (no-op if `vals` is empty).
+
+	pub fun WritePackedFloat(var self, fieldNum: I32, vals: List[F32]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint((vals.Len() * 4) as U64)
+		self.buf.Reserve(vals.Len() * 4)
+		for v in vals {
+			self.WriteFloat(v)
+		}
+	}
+
+	/// Writes a packed repeated `double` field (no-op if `vals` is empty).
+
+	pub fun WritePackedDouble(var self, fieldNum: I32, vals: List[F64]) {
+		if vals.Len() == 0 { return }
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteVarint((vals.Len() * 8) as U64)
+		self.buf.Reserve(vals.Len() * 8)
+		for v in vals {
+			self.WriteDouble(v)
+		}
+	}
+
+	/// Writes a packed repeated `enum` field (no-op if `vals` is empty).
+
+	pub fun WritePackedEnum(var self, fieldNum: I32, vals: List[I32]) {
+		self.WritePackedInt32(fieldNum, vals)
+	}
+}
+
+// ============================================================================
+// ProtoReader
+// ============================================================================
+
+/// Binary wire format decoder for Protocol Buffers messages and primitives.
+pub struct ProtoReader {
+	data: List[U8]
+	pos: I64
+	end: I64
+	depth: I64
+	maxDepth: I64
+	lastTag: I32
+}

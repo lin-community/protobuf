@@ -1,0 +1,442 @@
+import std.fs
+import std.gen
+import std.os
+import std.strings
+import gen_kit
+
+def GenContext {
+	fun EmitOneofEnum(var self, ownerLin: String, scope: List[String], oo: OneofDescriptor) {
+		let ooEnumName = ownerLin + "_" + ToPascalCase(oo.name)
+		self.w.Blank()
+		self.w.Line("pub enum " + ooEnumName + " {")
+		self.w.Indent()
+		for f in oo.fields {
+			let rt = self.ResolveType(scope, f.typeName)
+			let varName = ToPascalCase(f.name)
+			let payloadType = if rt.kind == .Message && self.IsRecursiveField(ownerLin, rt.linName) { "^" + rt.linName } else { rt.linName }
+			self.w.Line(varName + "(" + payloadType + ")")
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	fun HasDefaultOption(self, f: FieldDescriptor) -> Bool {
+		_ = self
+		for opt in f.options {
+			if opt.name == "default" { return true }
+		}
+		false
+	}
+
+	fun LinStringLiteral(self, s: String) -> String {
+		let sb = StringBuilder.New()
+		sb.AppendByte(b'"')
+		var i = 0
+		for i < s.Len() {
+			let b = s.ByteAt(i)
+			if b == b'"' {
+				sb.Append("\\\"")
+			} else if b == b'\\' {
+				sb.Append("\\\\")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if b < 0x20 as U8 {
+				sb.Append("\\u{")
+				let n = b as I64
+				let hex = "0123456789abcdef"
+				sb.AppendByte(hex.ByteAt(n >> 4 & 15))
+				sb.AppendByte(hex.ByteAt(n & 15))
+				sb.AppendByte(b'}')
+			} else {
+				sb.AppendByte(b)
+			}
+			i += 1
+		}
+		sb.AppendByte(b'"')
+		sb.Build()
+	}
+
+	fun BytesLiteralExpr(self, s: String) -> String {
+		_ = self
+		if s.Len() == 0 { return "[]" }
+		let sb = StringBuilder.New()
+		sb.AppendByte(b'[')
+		var i = 0
+		for i < s.Len() {
+			if i > 0 {
+				sb.Append(", ")
+			}
+			sb.AppendI64(s.ByteAt(i) as I64)
+			sb.Append(" as U8")
+			i += 1
+		}
+		sb.AppendByte(b']')
+		sb.Build()
+	}
+
+	fun NormalizeLinFloat(self, raw: String) -> String {
+		_ = self
+		var s = raw
+		if s.StartsWith("+") {
+			s = s.Slice(1, s.Len())
+		}
+		var sign = ""
+		if s.StartsWith("-") {
+			sign = "-"
+			s = s.Slice(1, s.Len())
+		}
+		if s.StartsWith(".") {
+			s = "0" + s
+		}
+		if s.EndsWith(".") {
+			s = s + "0"
+		}
+		s = s.Replace(".e", ".0e")
+		s = s.Replace(".E", ".0E")
+		if !s.Contains(".") && !s.Contains("e") && !s.Contains("E") {
+			s = s + ".0"
+		}
+		sign + s
+	}
+
+	fun NumericDefaultExpr(self, protoType: String, raw: String) -> String {
+		_ = self
+		let low = raw.ToAsciiLower()
+		if low == "inf" || low == "infinity" || low == "+inf" || low == "+infinity" {
+			return if protoType == "float" { "(1.0 / 0.0) as F32" } else { "1.0 / 0.0" }
+		}
+		if low == "-inf" || low == "-infinity" {
+			return if protoType == "float" { "(-1.0 / 0.0) as F32" } else { "-1.0 / 0.0" }
+		}
+		if low == "nan" || low == "+nan" || low == "-nan" {
+			return if protoType == "float" { "(0.0 / 0.0) as F32" } else { "0.0 / 0.0" }
+		}
+		match protoType {
+			"int32" | "sint32" | "sfixed32" => raw + " as I32"
+			"int64" | "sint64" | "sfixed64" => raw
+			"uint32" | "fixed32" => raw + "u32"
+			"uint64" | "fixed64" => raw + "u64"
+			"float" => self.NormalizeLinFloat(raw) + " as F32"
+			"double" => self.NormalizeLinFloat(raw)
+			_ => raw
+		}
+	}
+
+	fun ScalarDefaultWithOption(self, f: FieldDescriptor, protoType: String) -> String {
+		if !self.HasDefaultOption(f) { return ScalarDefaultExpr(protoType) }
+		if protoType == "string" { return self.LinStringLiteral(f.defaultValue) }
+		if protoType == "bytes" { return self.BytesLiteralExpr(f.defaultValue) }
+		if protoType == "bool" {
+			return if f.defaultValue == "true" { "true" } else { "false" }
+		}
+		self.NumericDefaultExpr(protoType, f.defaultValue)
+	}
+
+	fun FieldLinTypeAndDefault(self, ownerLin: String, scope: List[String], f: FieldDescriptor) -> struct(String, String) {
+		if f.isMap {
+			let kt = ScalarLinType(f.mapKeyType)
+			let vtRes = self.ResolveType(scope, f.mapValueType)
+			return .("Map[" + kt + ", " + vtRes.linName + "]", "[:]")
+		}
+
+		let rt = self.ResolveType(scope, f.typeName)
+		if f.label == .Repeated { return .("List[" + rt.linName + "]", "[]") }
+		if rt.kind == .Message {
+			if self.IsRecursiveField(ownerLin, rt.linName) {
+				return .("?^" + rt.linName, ".None")
+			}
+			return .("?" + rt.linName, ".None")
+		}
+		if f.label == .Optional {
+			if self.HasDefaultOption(f) {
+				if rt.kind == .Enum {
+					let variant = self.enumValueVariants.GetOr(rt.protoType + "." + f.defaultValue, rt.enumDefaultVariant)
+					return .("?" + rt.linName, ".Some(." + variant + ")")
+				}
+				return .("?" + rt.linName, ".Some(" + self.ScalarDefaultWithOption(f, f.typeName) + ")")
+			}
+			return .("?" + rt.linName, ".None")
+		}
+		if rt.kind == .Enum {
+			if self.HasDefaultOption(f) {
+				let variant = self.enumValueVariants.GetOr(rt.protoType + "." + f.defaultValue, rt.enumDefaultVariant)
+				return .(rt.linName, "." + variant)
+			}
+			return .(rt.linName, "." + rt.enumDefaultVariant)
+		}
+		.(rt.linName, self.ScalarDefaultWithOption(f, f.typeName))
+	}
+
+	fun ShouldPackField(self, f: FieldDescriptor, rt: ResolvedType) -> Bool {
+		if rt.kind == .Scalar && !IsPackableScalarType(f.typeName) { return false }
+		if rt.kind == .Message { return false }
+		if f.hasPackedOption { return f.packedOptionValue }
+		self.fd.syntax == .Proto3
+	}
+
+	fun EmitScalarWriteStmt(var self, writerVar: String, fieldNum: I32, protoType: String, valExpr: String) {
+		let fnStr = (fieldNum as I64).ToString() + " as I32"
+		let method = ScalarWriteFieldMethod(protoType)
+		self.w.Line(writerVar + "." + method + "(" + fnStr + ", " + valExpr + ")")
+	}
+
+	fun EmitNonDefaultCondition(self, protoType: String, kind: ResolvedKind, valExpr: String) -> String {
+		match kind {
+			.Enum => valExpr + ".ToProto() != (0 as I32)"
+			.Message => "true"
+			.Scalar => match protoType {
+				"int32" | "sint32" | "sfixed32" => valExpr + " != (0 as I32)"
+				"int64" | "sint64" | "sfixed64" => valExpr + " != 0"
+				"uint32" | "fixed32" => valExpr + " != 0u32"
+				"uint64" | "fixed64" => valExpr + " != 0u64"
+				"bool" => valExpr
+				"float" => self.pbPrefix + "F32ToBits(" + valExpr + ") != 0u32"
+				"double" => self.pbPrefix + "F64ToBits(" + valExpr + ") != 0u64"
+				"string" | "bytes" => valExpr + ".Len() > 0"
+				_ => "true"
+			}
+		}
+	}
+
+	fun EmitMapEntryEncode(var self, f: FieldDescriptor, scope: List[String], kExpr: String, vExpr: String) {
+		let fnStr = (f.number as I64).ToString() + " as I32"
+		let vRt = self.ResolveType(scope, f.mapValueType)
+		self.w.Line("__ew.Reset()")
+		let kCond = self.EmitNonDefaultCondition(f.mapKeyType, .Scalar, kExpr)
+		self.w.Line("if " + kCond + " {")
+		self.w.Indent()
+		self.EmitScalarWriteStmt("__ew", 1 as I32, f.mapKeyType, kExpr)
+		self.w.Dedent()
+		self.w.Line("}")
+		match vRt.kind {
+			.Scalar => {
+				let vCond = self.EmitNonDefaultCondition(f.mapValueType, .Scalar, vExpr)
+				self.w.Line("if " + vCond + " {")
+				self.w.Indent()
+				self.EmitScalarWriteStmt("__ew", 2 as I32, f.mapValueType, vExpr)
+				self.w.Dedent()
+				self.w.Line("}")
+			}
+			.Enum => {
+				self.w.Line("if " + vExpr + ".ToProto() != (0 as I32) {")
+				self.w.Indent()
+				self.w.Line("__ew.WriteEnumField(2 as I32, " + vExpr + ".ToProto())")
+				self.w.Dedent()
+				self.w.Line("}")
+			}
+			.Message => {
+				self.w.Line("__ew.WriteMessageField(2 as I32, " + vExpr + ".EncodeProto())")
+			}
+		}
+		self.w.Line("w.WriteMessageField(" + fnStr + ", __ew.Bytes())")
+	}
+
+	fun EmitFieldEncode(var self, ownerLin: String, scope: List[String], f: FieldDescriptor) {
+		let linField = ToCamelCase(f.name)
+		let fnStr = (f.number as I64).ToString() + " as I32"
+
+		if f.isMap {
+			self.w.Line("if self." + linField + ".Len() > 0 {")
+			self.w.Indent()
+			self.w.Line("var __ew = " + self.pbPrefix + "ProtoWriter.New()")
+			if self.opts.sortMapKeys && f.mapKeyType != "bool" {
+				self.w.Line("var __keys = self." + linField + ".Keys()")
+				self.w.Line("__keys.Sort()")
+				self.w.Line("for __k in __keys {")
+				self.w.Indent()
+				self.w.Line("if let .Some(__v) = self." + linField + ".Get(__k) {")
+				self.w.Indent()
+				self.EmitMapEntryEncode(f, scope, "__k", "__v")
+				self.w.Dedent()
+				self.w.Line("}")
+				self.w.Dedent()
+				self.w.Line("}")
+			} else {
+				self.w.Line("for __k, __v in self." + linField + " {")
+				self.w.Indent()
+				self.EmitMapEntryEncode(f, scope, "__k", "__v")
+				self.w.Dedent()
+				self.w.Line("}")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		let rt = self.ResolveType(scope, f.typeName)
+		if f.label == .Repeated {
+			if self.ShouldPackField(f, rt) {
+				if rt.kind == .Scalar {
+					self.w.Line("w." + ScalarWritePackedMethod(f.typeName) + "(" + fnStr + ", self." + linField + ")")
+				} else {
+					self.w.Line("if self." + linField + ".Len() > 0 {")
+					self.w.Indent()
+					self.w.Line("let __ev: List[I32] = []")
+					self.w.Line("for __el in self." + linField + " {")
+					self.w.Indent()
+					self.w.Line("__ev.Push(__el.ToProto())")
+					self.w.Dedent()
+					self.w.Line("}")
+					self.w.Line("w.WritePackedEnum(" + fnStr + ", __ev)")
+					self.w.Dedent()
+					self.w.Line("}")
+				}
+			} else {
+				self.w.Line("for __el in self." + linField + " {")
+				self.w.Indent()
+				match rt.kind {
+					.Scalar => self.EmitScalarWriteStmt("w", f.number, f.typeName, "__el")
+					.Enum => self.w.Line("w.WriteEnumField(" + fnStr + ", __el.ToProto())")
+					.Message => self.w.Line("w.WriteMessageField(" + fnStr + ", __el.EncodeProto())")
+				}
+				self.w.Dedent()
+				self.w.Line("}")
+			}
+			return
+		}
+
+		if rt.kind == .Message {
+			let isRec = self.IsRecursiveField(ownerLin, rt.linName)
+			let callExpr = if isRec { "(*__sub).EncodeProto()" } else { "__sub.EncodeProto()" }
+			self.w.Line("if let .Some(__sub) = self." + linField + " {")
+			self.w.Indent()
+			self.w.Line("w.WriteMessageField(" + fnStr + ", " + callExpr + ")")
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		if f.label == .Optional {
+			self.w.Line("if let .Some(__v) = self." + linField + " {")
+			self.w.Indent()
+			if rt.kind == .Enum {
+				self.w.Line("w.WriteEnumField(" + fnStr + ", __v.ToProto())")
+			} else {
+				self.EmitScalarWriteStmt("w", f.number, f.typeName, "__v")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		if f.label == .Required {
+			if rt.kind == .Enum {
+				self.w.Line("w.WriteEnumField(" + fnStr + ", self." + linField + ".ToProto())")
+			} else {
+				self.EmitScalarWriteStmt("w", f.number, f.typeName, "self." + linField)
+			}
+			return
+		}
+
+		let cond = self.EmitNonDefaultCondition(f.typeName, rt.kind, "self." + linField)
+		self.w.Line("if " + cond + " {")
+		self.w.Indent()
+		if rt.kind == .Enum {
+			self.w.Line("w.WriteEnumField(" + fnStr + ", self." + linField + ".ToProto())")
+		} else {
+			self.EmitScalarWriteStmt("w", f.number, f.typeName, "self." + linField)
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	fun EmitOneofEncode(var self, ownerLin: String, scope: List[String], oo: OneofDescriptor) {
+		let linField = ToCamelCase(oo.name)
+		self.w.Line("if let .Some(__oo) = self." + linField + " {")
+		self.w.Indent()
+		self.w.Line("match __oo {")
+		self.w.Indent()
+		for f in oo.fields {
+			let varName = ToPascalCase(f.name)
+			let rt = self.ResolveType(scope, f.typeName)
+			let fnStr = (f.number as I64).ToString() + " as I32"
+			match rt.kind {
+				.Scalar => {
+					self.w.Line("." + varName + "(__v) => w." + ScalarWriteFieldMethod(f.typeName) + "(" + fnStr + ", __v)")
+				}
+				.Enum => {
+					self.w.Line("." + varName + "(__v) => w.WriteEnumField(" + fnStr + ", __v.ToProto())")
+				}
+				.Message => {
+					let isRec = self.IsRecursiveField(ownerLin, rt.linName)
+					let enc = if isRec { "(*__v).EncodeProto()" } else { "__v.EncodeProto()" }
+					self.w.Line("." + varName + "(__v) => w.WriteMessageField(" + fnStr + ", " + enc + ")")
+				}
+			}
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	fun EmitExpectWire(var self, tagVar: String, expected: String) {
+		self.w.Line("if " + tagVar + ".wireType != ." + expected + " {")
+		self.w.Indent()
+		self.w.Line("return .Err(.UnexpectedWireType(" + tagVar + ".fieldNumber, ." + expected + ", " + tagVar + ".wireType))")
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	fun EmitScalarReadArmBody(var self, readerVar: String, tagVar: String, protoType: String, assignTarget: String) {
+		let expWire = ScalarWireTypeVariant(protoType)
+		let readMethod = ScalarReadMethod(protoType)
+		self.EmitExpectWire(tagVar, expWire)
+		self.w.Line(assignTarget + " = try " + readerVar + "." + readMethod + "()")
+	}
+
+	fun EmitMapDecodeArm(var self, linField: String, f: FieldDescriptor, scope: List[String]) {
+		let kt = ScalarLinType(f.mapKeyType)
+		let kDef = ScalarDefaultExpr(f.mapKeyType)
+		let vRt = self.ResolveType(scope, f.mapValueType)
+		let vDef = match vRt.kind {
+			.Scalar => ScalarDefaultExpr(f.mapValueType)
+			.Enum => vRt.linName + "." + vRt.enumDefaultVariant
+			.Message => vRt.linName + ".New()"
+		}
+		self.EmitExpectWire("tag", "LengthDelimited")
+		self.w.Line("var __er = try r.ReadSubReader()")
+		self.w.Line("var __mk: " + kt + " = " + kDef)
+		self.w.Line("var __mv: " + vRt.linName + " = " + vDef)
+		self.w.Line("for !__er.IsEof() {")
+		self.w.Indent()
+		self.w.Line("let __et = try __er.ReadTag()")
+		self.w.Line("match __et.fieldNumber as I64 {")
+		self.w.Indent()
+		self.w.Line("1 => {")
+		self.w.Indent()
+		self.EmitScalarReadArmBody("__er", "__et", f.mapKeyType, "__mk")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Line("2 => {")
+		self.w.Indent()
+		match vRt.kind {
+			.Scalar => self.EmitScalarReadArmBody("__er", "__et", f.mapValueType, "__mv")
+			.Enum => {
+				self.EmitExpectWire("__et", "Varint")
+				self.w.Line("__mv = " + vRt.linName + ".FromProtoOrDefault(try __er.ReadInt32())")
+			}
+			.Message => {
+				self.EmitExpectWire("__et", "LengthDelimited")
+				self.w.Line("var __vr = try __er.ReadSubReader()")
+				self.w.Line("_ = try __mv.MergeProtoFrom(var __vr)")
+			}
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Line("_ => {")
+		self.w.Indent()
+		self.w.Line("_ = try __er.SkipFieldTagged(__et)")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Line("self." + linField + ".Set(__mk, __mv)")
+	}
+}

@@ -1,0 +1,279 @@
+import std.fs
+import std.gen
+import std.os
+import std.strings
+import gen_kit
+
+struct ScalarInfo {
+	linType: String
+	defaultExpr: String
+	wireVariant: String
+	writeMethod: String
+	writePackedMethod: String
+	readMethod: String
+	readPackedMethod: String
+}
+
+fun ScalarInfoNew(linType: String, defaultExpr: String, wireVariant: String, writeMethod: String, writePackedMethod: String, readMethod: String, readPackedMethod: String) -> ScalarInfo {
+	ScalarInfo{
+		linType: linType
+		defaultExpr: defaultExpr
+		wireVariant: wireVariant
+		writeMethod: writeMethod
+		writePackedMethod: writePackedMethod
+		readMethod: readMethod
+		readPackedMethod: readPackedMethod
+	}
+}
+
+/// Single source of truth for protobuf scalar type mappings (Lin type, defaults, wire types, reader/writer methods).
+fun ScalarInfoOf(protoType: String) -> ScalarInfo {
+	match protoType {
+		"int32" => ScalarInfoNew("I32", "0 as I32", "Varint", "WriteInt32Field", "WritePackedInt32", "ReadInt32", "ReadPackedInt32")
+		"sint32" => ScalarInfoNew("I32", "0 as I32", "Varint", "WriteSInt32Field", "WritePackedSInt32", "ReadSInt32", "ReadPackedSInt32")
+		"sfixed32" => ScalarInfoNew("I32", "0 as I32", "Fixed32", "WriteSFixed32Field", "WritePackedSFixed32", "ReadSFixed32", "ReadPackedSFixed32")
+		"int64" => ScalarInfoNew("I64", "0", "Varint", "WriteInt64Field", "WritePackedInt64", "ReadInt64", "ReadPackedInt64")
+		"sint64" => ScalarInfoNew("I64", "0", "Varint", "WriteSInt64Field", "WritePackedSInt64", "ReadSInt64", "ReadPackedSInt64")
+		"sfixed64" => ScalarInfoNew("I64", "0", "Fixed64", "WriteSFixed64Field", "WritePackedSFixed64", "ReadSFixed64", "ReadPackedSFixed64")
+		"uint32" => ScalarInfoNew("U32", "0u32", "Varint", "WriteUInt32Field", "WritePackedUInt32", "ReadUInt32", "ReadPackedUInt32")
+		"fixed32" => ScalarInfoNew("U32", "0u32", "Fixed32", "WriteFixed32Field", "WritePackedFixed32", "ReadFixed32", "ReadPackedFixed32")
+		"uint64" => ScalarInfoNew("U64", "0u64", "Varint", "WriteUInt64Field", "WritePackedUInt64", "ReadUInt64", "ReadPackedUInt64")
+		"fixed64" => ScalarInfoNew("U64", "0u64", "Fixed64", "WriteFixed64Field", "WritePackedFixed64", "ReadFixed64", "ReadPackedFixed64")
+		"bool" => ScalarInfoNew("Bool", "false", "Varint", "WriteBoolField", "WritePackedBool", "ReadBool", "ReadPackedBool")
+		"float" => ScalarInfoNew("F32", "0.0 as F32", "Fixed32", "WriteFloatField", "WritePackedFloat", "ReadFloat", "ReadPackedFloat")
+		"double" => ScalarInfoNew("F64", "0.0", "Fixed64", "WriteDoubleField", "WritePackedDouble", "ReadDouble", "ReadPackedDouble")
+		"string" => ScalarInfoNew("String", "\"\"", "LengthDelimited", "WriteStringField", "WritePackedInt64", "ReadString", "ReadPackedInt64")
+		"bytes" => ScalarInfoNew("List[U8]", "[]", "LengthDelimited", "WriteBytesField", "WritePackedInt64", "ReadBytes", "ReadPackedInt64")
+		_ => ScalarInfoNew("I64", "0", "Varint", "WriteInt64Field", "WritePackedInt64", "ReadInt64", "ReadPackedInt64")
+	}
+}
+
+fun ScalarLinType(protoType: String) -> String {
+	ScalarInfoOf(protoType).linType
+}
+
+fun ScalarDefaultExpr(protoType: String) -> String {
+	ScalarInfoOf(protoType).defaultExpr
+}
+
+fun ScalarWireTypeVariant(protoType: String) -> String {
+	ScalarInfoOf(protoType).wireVariant
+}
+
+fun ScalarWriteFieldMethod(protoType: String) -> String {
+	ScalarInfoOf(protoType).writeMethod
+}
+
+fun ScalarWritePackedMethod(protoType: String) -> String {
+	ScalarInfoOf(protoType).writePackedMethod
+}
+
+fun ScalarReadMethod(protoType: String) -> String {
+	ScalarInfoOf(protoType).readMethod
+}
+
+fun ScalarReadPackedMethod(protoType: String) -> String {
+	ScalarInfoOf(protoType).readPackedMethod
+}
+
+// ============================================================================
+// Multi-File Schema Registry, Import Graph & Well-Known Types
+// ============================================================================
+
+/// Normalizes a `.proto` path to forward slashes with `.`/`..` segments resolved.
+fun NormalizeProtoPath(path: String) -> String {
+	let p = path.Replace("\\", "/")
+	let absolute = p.StartsWith("/")
+	let out: List[String] = []
+	for seg in p.Split("/") {
+		if seg.Len() == 0 || seg == "." { continue }
+		if seg == ".." {
+			if out.Len() > 0 && out[out.Len() - 1] != ".." {
+				_ = out.Pop()
+			} else if !absolute {
+				out.Push("..")
+			}
+		} else {
+			out.Push(seg)
+		}
+	}
+	let joined = String.Join(out.AsSlice(), "/")
+	if absolute { return "/" + joined }
+	joined
+}
+
+fun DirOfPath(path: String) -> String {
+	var lastSlash = -1
+	var i = 0
+	for i < path.Len() {
+		if path.ByteAt(i) == b'/' {
+			lastSlash = i
+		}
+		i += 1
+	}
+	if lastSlash < 0 { return "" }
+	if lastSlash == 0 { return "/" }
+	path.Slice(0, lastSlash)
+}
+
+/// Returns the minimal built-in `.proto` source for a supported Well-Known Type path.
+fun WellKnownTypeSource(path: String) -> ?String {
+	match path {
+		"google/protobuf/timestamp.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Timestamp {\n\tint64 seconds = 1;\n\tint32 nanos = 2;\n}\n")
+		"google/protobuf/duration.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Duration {\n\tint64 seconds = 1;\n\tint32 nanos = 2;\n}\n")
+		"google/protobuf/empty.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Empty {}\n")
+		"google/protobuf/any.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Any {\n\tstring type_url = 1;\n\tbytes value = 2;\n}\n")
+		_ => .None
+	}
+}
+
+struct SchemaRegistry {
+	descriptors: Map[String, FileDescriptor]
+	opts: CodegenOptions
+	visiting: List[String]
+	visited: Set[String]
+	order: List[String]
+}
+
+def SchemaRegistry {
+	fun Load(files: Map[String, String], opts: CodegenOptions) -> SchemaRegistry ! ParseError {
+		let visiting: List[String] = []
+		let visited: Set[String] = []
+		let order: List[String] = []
+		var reg = SchemaRegistry{
+			descriptors: [:]
+			opts: opts
+			visiting: visiting
+			visited: visited
+			order: order
+		}
+		let normalizedSources: Map[String, String] = [:]
+		let sourceKeys: Map[String, String] = [:]
+		let keys = files.Keys()
+		keys.Sort()
+		for key in keys {
+			let norm = NormalizeProtoPath(key)
+			if normalizedSources.Has(norm) {
+				let existing = sourceKeys.GetOr(norm, "")
+				return .Err(ParseError{
+					file: key
+					line: 1
+					col: 1
+					message: "conflicting proto paths normalize to '" + norm + "': '" + existing + "' and '" + key + "'"
+				})
+			}
+			sourceKeys.Set(norm, key)
+			normalizedSources.Set(norm, files.GetOr(key, ""))
+		}
+		let norms = normalizedSources.Keys()
+		norms.Sort()
+		for norm in norms {
+			let src = normalizedSources.GetOr(norm, "")
+			let fd = try ParseProtoNamed(norm, src)
+			reg.descriptors.Set(norm, fd)
+		}
+		.Ok(reg)
+	}
+
+	fun ResolveImportPath(self, importerPath: String, rawImport: String) -> ?String {
+		let impNorm = NormalizeProtoPath(rawImport)
+		if impNorm.StartsWith("/") {
+			if self.descriptors.Has(impNorm) { return .Some(impNorm) }
+			return .None
+		}
+		let dir = DirOfPath(importerPath)
+		if dir.Len() > 0 {
+			let joined = if dir == "/" { "/" + impNorm } else { dir + "/" + impNorm }
+			let rel = NormalizeProtoPath(joined)
+			if self.descriptors.Has(rel) { return .Some(rel) }
+		}
+		if self.descriptors.Has(impNorm) { return .Some(impNorm) }
+		.None
+	}
+
+	fun LoadWellKnownType(var self, normPath: String) -> Bool {
+		if self.descriptors.Has(normPath) { return true }
+		if !self.opts.includeWellKnownTypes { return false }
+		match WellKnownTypeSource(normPath) {
+			.Some(src) => {
+				match ParseProtoNamed(normPath, src) {
+					.Ok(fd) => {
+						self.descriptors.Set(normPath, fd)
+						true
+					}
+					.Err(_) => false
+				}
+			}
+			.None => false
+		}
+	}
+
+	fun InVisiting(self, path: String) -> Bool {
+		for v in self.visiting {
+			if v == path { return true }
+		}
+		false
+	}
+
+	fun CycleChain(self, target: String) -> String {
+		let sb = StringBuilder.New()
+		for s in self.visiting {
+			sb.Append(s)
+			sb.Append(" -> ")
+		}
+		sb.Append(target)
+		sb.Build()
+	}
+
+	fun VisitClosure(var self, path: String) -> Unit ! ParseError {
+		if self.visited.Has(path) { return .Ok(.()) }
+		let fd = match self.descriptors.Get(path) {
+			.Some(d) => d
+			.None => return .Ok(.())
+		}
+		self.visiting.Push(path)
+		for imp in fd.imports {
+			let normImp = NormalizeProtoPath(imp.path)
+			let resolved: ?String = match self.ResolveImportPath(path, imp.path) {
+				.Some(p) => .Some(p)
+				.None => if self.LoadWellKnownType(normImp) { .Some(normImp) } else { .None }
+			}
+			let target = match resolved {
+				.Some(t) => t
+				.None => return .Err(ParseError{
+					file: path
+					line: imp.line
+					col: 1
+					message: "imported file '" + imp.path + "' not found (imported from '" + path + "')"
+				})
+			}
+			if self.InVisiting(target) {
+				return .Err(ParseError{
+					file: path
+					line: imp.line
+					col: 1
+					message: "import cycle detected: " + self.CycleChain(target)
+				})
+			}
+			try self.VisitClosure(target)
+		}
+		_ = self.visiting.Pop()
+		self.visited.Add(path)
+		self.order.Push(path)
+		.Ok(.())
+	}
+
+	fun ReachableDescriptors(self) -> List[FileDescriptor] {
+		let out: List[FileDescriptor] = []
+		for path in self.order {
+			if let .Some(fd) = self.descriptors.Get(path) {
+				out.Push(fd)
+			}
+		}
+		out
+	}
+}
+
+// ============================================================================
+// Public Codegen & `std.gen` Entry Points
+// ============================================================================

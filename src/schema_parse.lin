@@ -1,0 +1,485 @@
+import bytes
+
+def Lexer {
+	fun Tokenize(var self) -> List[Token] ! ParseError {
+		let tokens: List[Token] = []
+		for {
+			_ = try self.SkipWhitespaceAndComments()
+			if self.pos >= self.src.Len() {
+				tokens.Push(Token{
+					kind: .Eof
+					text: ""
+					line: self.line
+					col: self.col
+				})
+				return .Ok(tokens)
+			}
+			let ln = self.line
+			let cl = self.col
+			let b = self.Peek()
+
+			if IsProtoIdentStart(b) {
+				let startPos = self.pos
+				for self.pos < self.src.Len() && IsProtoIdentCont(self.Peek()) {
+					_ = self.Advance()
+				}
+				tokens.Push(Token{
+					kind: .Ident
+					text: self.src.Slice(startPos, self.pos)
+					line: ln
+					col: cl
+				})
+			} else if IsDigitByte(b) {
+				tokens.Push(try self.ReadNumberLit())
+			} else if b == b'"' || b == b'\'' {
+				tokens.Push(try self.ReadStringLit())
+			} else if b == b'.' && IsDigitByte(self.PeekNext()) {
+				// Leading-dot float literal like `.5`
+				let startPos = self.pos
+				_ = self.Advance()
+				for self.pos < self.src.Len() && IsDigitByte(self.Peek()) {
+					_ = self.Advance()
+				}
+				if self.pos < self.src.Len() && (self.Peek() == b'e' || self.Peek() == b'E') {
+					_ = self.Advance()
+					if self.pos < self.src.Len() && (self.Peek() == b'+' || self.Peek() == b'-') {
+						_ = self.Advance()
+					}
+					for self.pos < self.src.Len() && IsDigitByte(self.Peek()) {
+						_ = self.Advance()
+					}
+				}
+				tokens.Push(Token{
+					kind: .FloatLit
+					text: self.src.Slice(startPos, self.pos)
+					line: ln
+					col: cl
+				})
+			} else {
+				_ = self.Advance()
+				match b {
+					b'{' => tokens.Push(Token{
+						kind: .LBrace
+						text: "{"
+						line: ln
+						col: cl
+					})
+					b'}' => tokens.Push(Token{
+						kind: .RBrace
+						text: "}"
+						line: ln
+						col: cl
+					})
+					b'[' => tokens.Push(Token{
+						kind: .LBracket
+						text: "["
+						line: ln
+						col: cl
+					})
+					b']' => tokens.Push(Token{
+						kind: .RBracket
+						text: "]"
+						line: ln
+						col: cl
+					})
+					b'(' => tokens.Push(Token{
+						kind: .LParen
+						text: "("
+						line: ln
+						col: cl
+					})
+					b')' => tokens.Push(Token{
+						kind: .RParen
+						text: ")"
+						line: ln
+						col: cl
+					})
+					b'<' => tokens.Push(Token{
+						kind: .LAngle
+						text: "<"
+						line: ln
+						col: cl
+					})
+					b'>' => tokens.Push(Token{
+						kind: .RAngle
+						text: ">"
+						line: ln
+						col: cl
+					})
+					b';' => tokens.Push(Token{
+						kind: .Semi
+						text: ";"
+						line: ln
+						col: cl
+					})
+					b',' => tokens.Push(Token{
+						kind: .Comma
+						text: ","
+						line: ln
+						col: cl
+					})
+					b'=' => tokens.Push(Token{
+						kind: .Equals
+						text: "="
+						line: ln
+						col: cl
+					})
+					b'.' => tokens.Push(Token{
+						kind: .Dot
+						text: "."
+						line: ln
+						col: cl
+					})
+					b':' => tokens.Push(Token{
+						kind: .Colon
+						text: ":"
+						line: ln
+						col: cl
+					})
+					b'-' => tokens.Push(Token{
+						kind: .Minus
+						text: "-"
+						line: ln
+						col: cl
+					})
+					b'+' => tokens.Push(Token{
+						kind: .Plus
+						text: "+"
+						line: ln
+						col: cl
+					})
+					_ => {
+						let sb = StringBuilder.New()
+						sb.Append("unexpected character '")
+						sb.AppendByte(b)
+						sb.Append("'")
+						return .Err(self.ErrAt(ln, cl, sb.Build()))
+					}
+				}
+			}
+		}
+		.Ok(tokens)
+	}
+}
+
+// ============================================================================
+// Integer Literal Parsing
+// ============================================================================
+
+fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
+	if raw.Len() == 0 { return .Err("empty integer literal") }
+	var acc: U64 = 0u64
+	if raw.Len() >= 2 && raw.ByteAt(0) == b'0' && (raw.ByteAt(1) == b'x' || raw.ByteAt(1) == b'X') {
+		var i = 2
+		for i < raw.Len() {
+			let d = match bytes.HexNibble(raw.ByteAt(i)) {
+				.Some(v) => v
+				.None => return .Err("invalid hex integer: " + raw)
+			}
+			let du = d as U64
+			if acc > (0x8000000000000000u64 - du) / 16u64 {
+				return .Err("integer literal overflow: " + raw)
+			}
+			acc = acc * 16u64 + du
+			i += 1
+		}
+	} else if raw.Len() >= 2 && raw.ByteAt(0) == b'0' {
+		var i = 1
+		for i < raw.Len() {
+			let b = raw.ByteAt(i)
+			if b < b'0' || b > b'7' { return .Err("invalid octal integer: " + raw) }
+			let digit = (b - b'0') as U64
+			if acc > (0x8000000000000000u64 - digit) / 8u64 {
+				return .Err("integer literal overflow: " + raw)
+			}
+			acc = acc * 8u64 + digit
+			i += 1
+		}
+	} else {
+		var i = 0
+		for i < raw.Len() {
+			let b = raw.ByteAt(i)
+			if b < b'0' || b > b'9' { return .Err("invalid decimal integer: " + raw) }
+			let digit = (b - b'0') as U64
+			if acc > (0x8000000000000000u64 - digit) / 10u64 {
+				return .Err("integer literal overflow: " + raw)
+			}
+			acc = acc * 10u64 + digit
+			i += 1
+		}
+	}
+
+	if neg {
+		if acc == 0x8000000000000000u64 { return .Ok(-9223372036854775807 - 1) }
+		if acc > 0x7FFFFFFFFFFFFFFFu64 {
+			return .Err("signed 64-bit integer underflow: -" + raw)
+		}
+		return .Ok(0 - acc as I64)
+	}
+	if acc > 0x7FFFFFFFFFFFFFFFu64 {
+		return .Err("signed 64-bit integer overflow: " + raw)
+	}
+	.Ok(acc as I64)
+}
+
+// ============================================================================
+// Recursive-Descent Schema Parser
+// ============================================================================
+
+struct Parser {
+	file: String
+	tokens: List[Token]
+	pos: I64
+	syntax: ProtoSyntax
+	sawSyntax: Bool
+	depth: I64
+}
+
+def Parser {
+	fun New(file: String, tokens: List[Token]) -> Parser {
+		Parser{
+			file: file
+			tokens: tokens
+			pos: 0
+			syntax: .Proto2
+			sawSyntax: false
+			depth: 0
+		}
+	}
+
+	fun Cur(self) -> Token {
+		if self.pos < self.tokens.Len() { return self.tokens[self.pos] }
+		self.tokens[self.tokens.Len() - 1]
+	}
+
+	fun PeekOffset(self, off: I64) -> Token {
+		let idx = self.pos + off
+		if idx >= 0 && idx < self.tokens.Len() { return self.tokens[idx] }
+		self.tokens[self.tokens.Len() - 1]
+	}
+
+	fun Advance(var self) -> Token {
+		let t = self.Cur()
+		if self.pos < self.tokens.Len() - 1 {
+			self.pos += 1
+		}
+		t
+	}
+
+	fun ErrAt(self, tok: Token, msg: String) -> ParseError {
+		ParseError{
+			file: self.file
+			line: tok.line
+			col: tok.col
+			message: msg
+		}
+	}
+
+	fun IsIdentWord(self, word: String) -> Bool {
+		let t = self.Cur()
+		t.kind == .Ident && t.text == word
+	}
+
+	fun ExpectKind(var self, kind: TokenKind, label: String) -> Token ! ParseError {
+		let t = self.Cur()
+		if t.kind != kind {
+			let got = if t.kind == .Eof { "end of file" } else { "'" + t.text + "'" }
+			return .Err(self.ErrAt(t, "expected " + label + ", got " + got))
+		}
+		.Ok(self.Advance())
+	}
+
+	fun ExpectIdent(var self, label: String) -> Token ! ParseError {
+		self.ExpectKind(.Ident, label)
+	}
+
+	fun ExpectWord(var self, word: String) -> Token ! ParseError {
+		let t = self.Cur()
+		if t.kind != .Ident || t.text != word {
+			let got = if t.kind == .Eof { "end of file" } else { "'" + t.text + "'" }
+			return .Err(self.ErrAt(t, "expected '" + word + "', got " + got))
+		}
+		.Ok(self.Advance())
+	}
+
+	fun ReadStringConcat(var self) -> String ! ParseError {
+		let first = try self.ExpectKind(.StringLit, "string literal")
+		if self.Cur().kind != .StringLit { return .Ok(first.text) }
+		let sb = StringBuilder.New()
+		sb.Append(first.text)
+		for self.Cur().kind == .StringLit {
+			sb.Append(self.Advance().text)
+		}
+		.Ok(sb.Build())
+	}
+
+	fun ParseFullIdent(var self) -> String ! ParseError {
+		let sb = StringBuilder.New()
+		if self.Cur().kind == .Dot {
+			_ = self.Advance()
+			sb.Append(".")
+		}
+		let first = try self.ExpectIdent("identifier")
+		sb.Append(first.text)
+		for self.Cur().kind == .Dot {
+			_ = self.Advance()
+			sb.Append(".")
+			let part = try self.ExpectIdent("identifier after '.'")
+			sb.Append(part.text)
+		}
+		.Ok(sb.Build())
+	}
+
+	fun ParseOptionName(var self) -> String ! ParseError {
+		let sb = StringBuilder.New()
+		if self.Cur().kind == .LParen {
+			_ = self.Advance()
+			sb.Append("(")
+			sb.Append(try self.ParseFullIdent())
+			_ = try self.ExpectKind(.RParen, "')'")
+			sb.Append(")")
+		} else {
+			let first = try self.ExpectIdent("option name")
+			sb.Append(first.text)
+		}
+		for self.Cur().kind == .Dot {
+			_ = self.Advance()
+			sb.Append(".")
+			if self.Cur().kind == .LParen {
+				_ = self.Advance()
+				sb.Append("(")
+				sb.Append(try self.ParseFullIdent())
+				_ = try self.ExpectKind(.RParen, "')'")
+				sb.Append(")")
+			} else {
+				let seg = try self.ExpectIdent("option path segment")
+				sb.Append(seg.text)
+			}
+		}
+		.Ok(sb.Build())
+	}
+
+	fun ParseAggregateOptionValue(var self) -> String ! ParseError {
+		let openTok = try self.ExpectKind(.LBrace, "'{'")
+		let sb = StringBuilder.New()
+		sb.Append("{")
+		var depth = 1
+		for depth > 0 {
+			let t = self.Cur()
+			if t.kind == .Eof {
+				return .Err(self.ErrAt(openTok, "unterminated aggregate option value '{'"))
+			}
+			_ = self.Advance()
+			if t.kind == .LBrace {
+				depth += 1
+				sb.Append(" {")
+			} else if t.kind == .RBrace {
+				depth -= 1
+				if depth == 0 {
+					sb.Append("}")
+				} else {
+					sb.Append(" }")
+				}
+			} else if t.kind == .StringLit {
+				sb.Append(" \"" + t.text + "\"")
+			} else {
+				sb.Append(" " + t.text)
+			}
+		}
+		.Ok(sb.Build())
+	}
+
+	fun ParseOptionValue(var self) -> String ! ParseError {
+		let t = self.Cur()
+		match t.kind {
+			.StringLit => self.ReadStringConcat()
+			.LBrace => self.ParseAggregateOptionValue()
+			.Minus => {
+				_ = self.Advance()
+				let next = self.Cur()
+				if next.kind == .IntLit || next.kind == .FloatLit || next.kind == .Ident {
+					_ = self.Advance()
+					return .Ok("-" + next.text)
+				}
+				.Err(self.ErrAt(next, "expected numeric literal after '-'"))
+			}
+			.Plus => {
+				_ = self.Advance()
+				let next = self.Cur()
+				if next.kind == .IntLit || next.kind == .FloatLit || next.kind == .Ident {
+					_ = self.Advance()
+					return .Ok(next.text)
+				}
+				.Err(self.ErrAt(next, "expected numeric literal after '+'"))
+			}
+			.IntLit | .FloatLit => {
+				_ = self.Advance()
+				.Ok(t.text)
+			}
+			.Ident => {
+				_ = self.Advance()
+				.Ok(t.text)
+			}
+			_ => .Err(self.ErrAt(t, "expected option value"))
+		}
+	}
+
+	fun ParseOptionStmt(var self) -> ProtoOption ! ParseError {
+		let start = try self.ExpectWord("option")
+		let name = try self.ParseOptionName()
+		_ = try self.ExpectKind(.Equals, "'='")
+		let val = try self.ParseOptionValue()
+		_ = try self.ExpectKind(.Semi, "';'")
+		.Ok(ProtoOption{ name: name; value: val; line: start.line })
+	}
+
+	fun ParseCompactOptions(var self) -> List[ProtoOption] ! ParseError {
+		let opts: List[ProtoOption] = []
+		if self.Cur().kind != .LBracket { return .Ok(opts) }
+		_ = self.Advance()
+		for self.Cur().kind != .RBracket {
+			let line = self.Cur().line
+			let name = try self.ParseOptionName()
+			_ = try self.ExpectKind(.Equals, "'='")
+			let val = try self.ParseOptionValue()
+			opts.Push(ProtoOption{ name: name; value: val; line: line })
+			if self.Cur().kind == .Comma {
+				_ = self.Advance()
+			} else {
+				break
+			}
+		}
+		_ = try self.ExpectKind(.RBracket, "']'")
+		.Ok(opts)
+	}
+
+	fun ParseSignedInt32(var self, label: String) -> I32 ! ParseError {
+		var neg = false
+		let startTok = self.Cur()
+		if startTok.kind == .Minus {
+			neg = true
+			_ = self.Advance()
+		} else if startTok.kind == .Plus {
+			_ = self.Advance()
+		}
+		let numTok = try self.ExpectKind(.IntLit, label)
+		let v = match ParseProtoInt64(numTok.text, neg) {
+			.Ok(n) => n
+			.Err(e) => return .Err(self.ErrAt(numTok, e))
+		}
+		if v < -2147483648 || v > 2147483647 {
+			return .Err(self.ErrAt(numTok, label + " out of 32-bit signed integer range"))
+		}
+		.Ok(v as I32)
+	}
+
+	fun ValidateFieldNumber(self, tok: Token, num: I32) -> Unit ! ParseError {
+		if num < 1 as I32 || num > MAX_FIELD_NUMBER {
+			return .Err(self.ErrAt(tok, "field number " + (num as I64).ToString() + " out of valid range 1..536870911"))
+		}
+		if num >= RESERVED_RANGE_START && num <= RESERVED_RANGE_END {
+			return .Err(self.ErrAt(tok, "field number " + (num as I64).ToString() + " is in protobuf reserved range 19000..19999"))
+		}
+		.Ok(.())
+	}
+}

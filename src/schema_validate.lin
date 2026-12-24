@@ -1,0 +1,117 @@
+import bytes
+
+def Parser {
+	fun ParseFile(var self) -> FileDescriptor ! ParseError {
+		var pkgName = ""
+		let imports: List[ProtoImport] = []
+		let options: List[ProtoOption] = []
+		let messages: List[MessageDescriptor] = []
+		let enums: List[EnumDescriptor] = []
+		let services: List[ServiceDescriptor] = []
+
+		for self.Cur().kind != .Eof {
+			if self.Cur().kind == .Semi {
+				_ = self.Advance()
+				continue
+			}
+			if self.IsIdentWord("syntax") {
+				let stTok = self.Advance()
+				if self.sawSyntax {
+					return .Err(self.ErrAt(stTok, "duplicate 'syntax' declaration"))
+				}
+				self.sawSyntax = true
+				_ = try self.ExpectKind(.Equals, "'='")
+				let valTok = self.Cur()
+				let val = try self.ReadStringConcat()
+				if val == "proto3" {
+					self.syntax = .Proto3
+				} else if val == "proto2" {
+					self.syntax = .Proto2
+				} else {
+					return .Err(self.ErrAt(valTok, "unsupported syntax '" + val + "' (expected \"proto2\" or \"proto3\")"))
+				}
+				_ = try self.ExpectKind(.Semi, "';'")
+				continue
+			}
+			if self.IsIdentWord("package") {
+				_ = self.Advance()
+				pkgName = try self.ParseFullIdent()
+				_ = try self.ExpectKind(.Semi, "';'")
+				continue
+			}
+			if self.IsIdentWord("import") {
+				let impTok = self.Advance()
+				var isPublic = false
+				var isWeak = false
+				if self.IsIdentWord("public") {
+					isPublic = true
+					_ = self.Advance()
+				} else if self.IsIdentWord("weak") {
+					isWeak = true
+					_ = self.Advance()
+				}
+				let path = try self.ReadStringConcat()
+				_ = try self.ExpectKind(.Semi, "';'")
+				imports.Push(ProtoImport{
+					path: path
+					isPublic: isPublic
+					isWeak: isWeak
+					line: impTok.line
+				})
+				continue
+			}
+			if self.IsIdentWord("option") {
+				options.Push(try self.ParseOptionStmt())
+				continue
+			}
+			if self.IsIdentWord("message") {
+				messages.Push(try self.ParseMessageDecl())
+				continue
+			}
+			if self.IsIdentWord("enum") {
+				enums.Push(try self.ParseEnumDecl())
+				continue
+			}
+			if self.IsIdentWord("service") {
+				services.Push(try self.ParseServiceDecl())
+				continue
+			}
+			return .Err(self.ErrAt(self.Cur(), "unexpected top-level token '" + self.Cur().text + "'"))
+		}
+
+		.Ok(FileDescriptor{
+			name: self.file
+			syntax: self.syntax
+			packageName: pkgName
+			imports: imports
+			options: options
+			messages: messages
+			enums: enums
+			services: services
+		})
+	}
+}
+
+fun ApplyFieldOptions(var f: FieldDescriptor) {
+	for opt in f.options {
+		if opt.name == "packed" {
+			f.hasPackedOption = true
+			f.packedOptionValue = opt.value == "true"
+		} else if opt.name == "default" {
+			f.defaultValue = opt.value
+		}
+	}
+}
+
+/// Parses a `.proto` (proto2 or proto3) source string into a `FileDescriptor` AST.
+pub fun ParseProto(source: String) -> FileDescriptor ! ParseError {
+	ParseProtoNamed("", source)
+}
+
+/// Parses a `.proto` source string associated with `fileName` (used in `ParseError` diagnostics).
+pub fun ParseProtoNamed(fileName: String, source: String) -> FileDescriptor ! ParseError {
+	var lex = Lexer.New(fileName, source)
+	let tokens = try lex.Tokenize()
+	var parser = Parser.New(fileName, tokens)
+	parser.ParseFile()
+}

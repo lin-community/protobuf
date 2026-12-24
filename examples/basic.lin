@@ -1,0 +1,8 @@
+import protobuf
+
+pub fun Main() -> I64 {
+	let opts = protobuf.CodegenOptions.Default()
+	Println(protobuf.ToPascalCase("user_profile") + " " + protobuf.ToCamelCase("first_name"))
+	Println(opts.protobufImport)
+	0
+}

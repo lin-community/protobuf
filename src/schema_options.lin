@@ -1,0 +1,488 @@
+import bytes
+
+def Parser {
+	fun ParseReservedStmt(var self, outRanges: List[ReservedRange], outNames: List[String], allowNegative: Bool) -> Unit ! ParseError {
+		_ = try self.ExpectWord("reserved")
+		if self.Cur().kind == .StringLit {
+			for {
+				let name = try self.ReadStringConcat()
+				outNames.Push(name)
+				if self.Cur().kind == .Comma {
+					_ = self.Advance()
+				} else {
+					break
+				}
+			}
+		} else {
+			for {
+				let startTok = self.Cur()
+				let lo = try self.ParseSignedInt32("reserved number")
+				if !allowNegative && lo < 1 as I32 {
+					return .Err(self.ErrAt(startTok, "reserved field number must be >= 1"))
+				}
+				var hi = lo
+				if self.IsIdentWord("to") {
+					_ = self.Advance()
+					if self.IsIdentWord("max") {
+						_ = self.Advance()
+						hi = if allowNegative { 2147483647 as I32 } else { MAX_FIELD_NUMBER }
+					} else {
+						hi = try self.ParseSignedInt32("reserved range end")
+					}
+					if hi < lo {
+						return .Err(self.ErrAt(startTok, "reserved range end must be >= start"))
+					}
+				}
+				outRanges.Push(ReservedRange{ start: lo; end: hi })
+				if self.Cur().kind == .Comma {
+					_ = self.Advance()
+				} else {
+					break
+				}
+			}
+		}
+		_ = try self.ExpectKind(.Semi, "';'")
+		.Ok(.())
+	}
+
+	fun ParseExtensionsStmt(var self, outRanges: List[ReservedRange]) -> Unit ! ParseError {
+		_ = try self.ExpectWord("extensions")
+		for {
+			let startTok = self.Cur()
+			let lo = try self.ParseSignedInt32("extension range start")
+			if lo < 1 as I32 || lo > MAX_FIELD_NUMBER {
+				return .Err(self.ErrAt(startTok, "extension range start out of valid range 1..536870911"))
+			}
+			var hi = lo
+			if self.IsIdentWord("to") {
+				_ = self.Advance()
+				if self.IsIdentWord("max") {
+					_ = self.Advance()
+					hi = MAX_FIELD_NUMBER
+				} else {
+					let endTok = self.Cur()
+					hi = try self.ParseSignedInt32("extension range end")
+					if hi < 1 as I32 || hi > MAX_FIELD_NUMBER {
+						return .Err(self.ErrAt(endTok, "extension range end out of valid range 1..536870911"))
+					}
+				}
+				if hi < lo {
+					return .Err(self.ErrAt(startTok, "extension range end must be >= start"))
+				}
+			}
+			outRanges.Push(ReservedRange{ start: lo; end: hi })
+			if self.Cur().kind == .Comma {
+				_ = self.Advance()
+			} else {
+				break
+			}
+		}
+		if self.Cur().kind == .LBracket {
+			_ = try self.ParseCompactOptions()
+		}
+		_ = try self.ExpectKind(.Semi, "';'")
+		.Ok(.())
+	}
+
+	fun ParseEnumDecl(var self) -> EnumDescriptor ! ParseError {
+		let start = try self.ExpectWord("enum")
+		let nameTok = try self.ExpectIdent("enum name")
+		_ = try self.ExpectKind(.LBrace, "'{'")
+
+		let values: List[EnumValueDescriptor] = []
+		let options: List[ProtoOption] = []
+		let resRanges: List[ReservedRange] = []
+		let resNames: List[String] = []
+		var allowAlias = false
+		let seenNames: Set[String] = []
+
+		for self.Cur().kind != .RBrace && self.Cur().kind != .Eof {
+			if self.Cur().kind == .Semi {
+				_ = self.Advance()
+				continue
+			}
+			if self.IsIdentWord("option") && self.PeekOffset(1).kind != .Equals {
+				let opt = try self.ParseOptionStmt()
+				if opt.name == "allow_alias" && opt.value == "true" {
+					allowAlias = true
+				}
+				options.Push(opt)
+				continue
+			}
+			if self.IsIdentWord("reserved") && self.PeekOffset(1).kind != .Equals {
+				_ = try self.ParseReservedStmt(resRanges, resNames, true)
+				continue
+			}
+			let valTok = try self.ExpectIdent("enum value name")
+			_ = try self.ExpectKind(.Equals, "'='")
+			let num = try self.ParseSignedInt32("enum value number")
+			let valOpts = try self.ParseCompactOptions()
+			_ = try self.ExpectKind(.Semi, "';'")
+			if seenNames.Has(valTok.text) {
+				return .Err(self.ErrAt(valTok, "duplicate enum value name '" + valTok.text + "'"))
+			}
+			seenNames.Add(valTok.text)
+			values.Push(EnumValueDescriptor{
+				name: valTok.text
+				number: num
+				options: valOpts
+				line: valTok.line
+			})
+		}
+
+		_ = try self.ExpectKind(.RBrace, "'}'")
+
+		if !allowAlias {
+			let seenNums: Set[I32] = []
+			for v in values {
+				if seenNums.Has(v.number) {
+					return .Err(ParseError{
+						file: self.file
+						line: v.line
+						col: 1
+						message: "duplicate enum number " + (v.number as I64).ToString() + " in enum '" + nameTok.text + "' (set option allow_alias = true to allow aliases)"
+					})
+				}
+				seenNums.Add(v.number)
+			}
+		}
+
+		.Ok(EnumDescriptor{
+			name: nameTok.text
+			values: values
+			options: options
+			allowAlias: allowAlias
+			reservedNumbers: resRanges
+			reservedNames: resNames
+			line: start.line
+		})
+	}
+
+	fun ParseMapField(var self) -> FieldDescriptor ! ParseError {
+		let start = try self.ExpectWord("map")
+		_ = try self.ExpectKind(.LAngle, "'<'")
+		let keyTok = try self.ExpectIdent("map key type")
+		if !IsValidMapKeyType(keyTok.text) {
+			return .Err(self.ErrAt(keyTok, "invalid map key type '" + keyTok.text + "' (must be integral, bool, or string)"))
+		}
+		_ = try self.ExpectKind(.Comma, "','")
+		let valType = try self.ParseFullIdent()
+		_ = try self.ExpectKind(.RAngle, "'>'")
+		let nameTok = try self.ExpectIdent("map field name")
+		_ = try self.ExpectKind(.Equals, "'='")
+		let numTok = self.Cur()
+		let num = try self.ParseSignedInt32("field number")
+		_ = try self.ValidateFieldNumber(numTok, num)
+		let opts = try self.ParseCompactOptions()
+		_ = try self.ExpectKind(.Semi, "';'")
+		var fd = FieldDescriptor{
+			name: nameTok.text
+			number: num
+			label: .Repeated
+			typeName: ""
+			isMap: true
+			mapKeyType: keyTok.text
+			mapValueType: valType
+			oneofName: ""
+			options: opts
+			defaultValue: ""
+			hasPackedOption: false
+			packedOptionValue: false
+			line: start.line
+		}
+		ApplyFieldOptions(var fd)
+		.Ok(fd)
+	}
+
+	fun ParseNormalField(var self, label: FieldLabel, oneofName: String) -> FieldDescriptor ! ParseError {
+		let startLine = self.Cur().line
+		let typeName = try self.ParseFullIdent()
+		let nameTok = try self.ExpectIdent("field name")
+		_ = try self.ExpectKind(.Equals, "'='")
+		let numTok = self.Cur()
+		let num = try self.ParseSignedInt32("field number")
+		_ = try self.ValidateFieldNumber(numTok, num)
+		let opts = try self.ParseCompactOptions()
+		_ = try self.ExpectKind(.Semi, "';'")
+		var fd = FieldDescriptor{
+			name: nameTok.text
+			number: num
+			label: label
+			typeName: typeName
+			isMap: false
+			mapKeyType: ""
+			mapValueType: ""
+			oneofName: oneofName
+			options: opts
+			defaultValue: ""
+			hasPackedOption: false
+			packedOptionValue: false
+			line: startLine
+		}
+		ApplyFieldOptions(var fd)
+		.Ok(fd)
+	}
+
+	fun ParseOneofDecl(var self) -> OneofDescriptor ! ParseError {
+		let start = try self.ExpectWord("oneof")
+		let nameTok = try self.ExpectIdent("oneof name")
+		_ = try self.ExpectKind(.LBrace, "'{'")
+		let fields: List[FieldDescriptor] = []
+		let options: List[ProtoOption] = []
+		for self.Cur().kind != .RBrace && self.Cur().kind != .Eof {
+			if self.Cur().kind == .Semi {
+				_ = self.Advance()
+				continue
+			}
+			if self.IsIdentWord("option") && (self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals || self.PeekOffset(2).kind == .Dot) {
+				options.Push(try self.ParseOptionStmt())
+				continue
+			}
+			fields.Push(try self.ParseNormalField(.Optional, nameTok.text))
+		}
+		_ = try self.ExpectKind(.RBrace, "'}'")
+		.Ok(OneofDescriptor{
+			name: nameTok.text
+			fields: fields
+			options: options
+			line: start.line
+		})
+	}
+
+	fun StartsWithFieldLabel(self) -> Bool {
+		let t0 = self.Cur()
+		if t0.kind != .Ident { return false }
+		if t0.text != "optional" && t0.text != "required" && t0.text != "repeated" {
+			return false
+		}
+		// Distinguish `optional string x = 1;` (label) from `optional x = 1;` (type named `optional`).
+		let t1 = self.PeekOffset(1)
+		let t2 = self.PeekOffset(2)
+		if t1.kind == .Dot { return true }
+		if t1.kind == .Ident && t2.kind == .Equals { return false }
+		true
+	}
+
+	fun ParseMessageDecl(var self) -> MessageDescriptor ! ParseError {
+		if self.depth >= MAX_MESSAGE_NESTING_DEPTH {
+			return .Err(self.ErrAt(self.Cur(), "message nesting depth exceeds limit " + MAX_MESSAGE_NESTING_DEPTH.ToString()))
+		}
+		self.depth += 1
+		let start = try self.ExpectWord("message")
+		let nameTok = try self.ExpectIdent("message name")
+		_ = try self.ExpectKind(.LBrace, "'{'")
+
+		let fields: List[FieldDescriptor] = []
+		let oneofs: List[OneofDescriptor] = []
+		let nestedMsgs: List[MessageDescriptor] = []
+		let nestedEnums: List[EnumDescriptor] = []
+		let options: List[ProtoOption] = []
+		let resRanges: List[ReservedRange] = []
+		let resNames: List[String] = []
+		let extRanges: List[ReservedRange] = []
+		let seenFieldNums: Set[I32] = []
+		let seenFieldNames: Set[String] = []
+
+		for self.Cur().kind != .RBrace && self.Cur().kind != .Eof {
+			if self.Cur().kind == .Semi {
+				_ = self.Advance()
+				continue
+			}
+			if self.IsIdentWord("message") && self.PeekOffset(1).kind == .Ident && self.PeekOffset(2).kind == .LBrace {
+				nestedMsgs.Push(try self.ParseMessageDecl())
+				continue
+			}
+			if self.IsIdentWord("enum") && self.PeekOffset(1).kind == .Ident && self.PeekOffset(2).kind == .LBrace {
+				nestedEnums.Push(try self.ParseEnumDecl())
+				continue
+			}
+			if self.IsIdentWord("oneof") && self.PeekOffset(1).kind == .Ident && self.PeekOffset(2).kind == .LBrace {
+				let oo = try self.ParseOneofDecl()
+				for f in oo.fields {
+					if seenFieldNums.Has(f.number) {
+						return .Err(ParseError{
+							file: self.file
+							line: f.line
+							col: 1
+							message: "duplicate field number " + (f.number as I64).ToString() + " in message '" + nameTok.text + "'"
+						})
+					}
+					if seenFieldNames.Has(f.name) {
+						return .Err(ParseError{
+							file: self.file
+							line: f.line
+							col: 1
+							message: "duplicate field name '" + f.name + "' in message '" + nameTok.text + "'"
+						})
+					}
+					seenFieldNums.Add(f.number)
+					seenFieldNames.Add(f.name)
+				}
+				oneofs.Push(oo)
+				continue
+			}
+			if self.IsIdentWord("map") && self.PeekOffset(1).kind == .LAngle {
+				let mf = try self.ParseMapField()
+				if seenFieldNums.Has(mf.number) {
+					return .Err(ParseError{
+						file: self.file
+						line: mf.line
+						col: 1
+						message: "duplicate field number " + (mf.number as I64).ToString() + " in message '" + nameTok.text + "'"
+					})
+				}
+				if seenFieldNames.Has(mf.name) {
+					return .Err(ParseError{
+						file: self.file
+						line: mf.line
+						col: 1
+						message: "duplicate field name '" + mf.name + "' in message '" + nameTok.text + "'"
+					})
+				}
+				seenFieldNums.Add(mf.number)
+				seenFieldNames.Add(mf.name)
+				fields.Push(mf)
+				continue
+			}
+			if self.IsIdentWord("reserved") && (self.PeekOffset(1).kind == .IntLit || self.PeekOffset(1).kind == .StringLit) {
+				_ = try self.ParseReservedStmt(resRanges, resNames, false)
+				continue
+			}
+			if self.IsIdentWord("extensions") && self.PeekOffset(1).kind == .IntLit {
+				_ = try self.ParseExtensionsStmt(extRanges)
+				continue
+			}
+			if self.IsIdentWord("option") && (self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals || self.PeekOffset(2).kind == .Dot) {
+				options.Push(try self.ParseOptionStmt())
+				continue
+			}
+
+			var label = FieldLabel.Implicit
+			if self.StartsWithFieldLabel() {
+				let lblTok = self.Advance()
+				if lblTok.text == "optional" {
+					label = .Optional
+				} else if lblTok.text == "required" {
+					if self.syntax == .Proto3 {
+						return .Err(self.ErrAt(lblTok, "'required' fields are not allowed in proto3"))
+					}
+					label = .Required
+				} else if lblTok.text == "repeated" {
+					label = .Repeated
+				}
+			}
+			let fld = try self.ParseNormalField(label, "")
+			if seenFieldNums.Has(fld.number) {
+				return .Err(ParseError{
+					file: self.file
+					line: fld.line
+					col: 1
+					message: "duplicate field number " + (fld.number as I64).ToString() + " in message '" + nameTok.text + "'"
+				})
+			}
+			if seenFieldNames.Has(fld.name) {
+				return .Err(ParseError{
+					file: self.file
+					line: fld.line
+					col: 1
+					message: "duplicate field name '" + fld.name + "' in message '" + nameTok.text + "'"
+				})
+			}
+			seenFieldNums.Add(fld.number)
+			seenFieldNames.Add(fld.name)
+			fields.Push(fld)
+		}
+
+		_ = try self.ExpectKind(.RBrace, "'}'")
+		self.depth -= 1
+		.Ok(MessageDescriptor{
+			name: nameTok.text
+			fields: fields
+			oneofs: oneofs
+			nestedMessages: nestedMsgs
+			nestedEnums: nestedEnums
+			options: options
+			reservedNumbers: resRanges
+			reservedNames: resNames
+			extensionRanges: extRanges
+			line: start.line
+		})
+	}
+
+	fun ParseRpcDecl(var self) -> RpcMethodDescriptor ! ParseError {
+		let start = try self.ExpectWord("rpc")
+		let nameTok = try self.ExpectIdent("rpc method name")
+		_ = try self.ExpectKind(.LParen, "'('")
+		var clientStream = false
+		if self.IsIdentWord("stream") && (self.PeekOffset(1).kind == .Ident || self.PeekOffset(1).kind == .Dot) {
+			clientStream = true
+			_ = self.Advance()
+		}
+		let inType = try self.ParseFullIdent()
+		_ = try self.ExpectKind(.RParen, "')'")
+		_ = try self.ExpectWord("returns")
+		_ = try self.ExpectKind(.LParen, "'('")
+		var serverStream = false
+		if self.IsIdentWord("stream") && (self.PeekOffset(1).kind == .Ident || self.PeekOffset(1).kind == .Dot) {
+			serverStream = true
+			_ = self.Advance()
+		}
+		let outType = try self.ParseFullIdent()
+		_ = try self.ExpectKind(.RParen, "')'")
+
+		let options: List[ProtoOption] = []
+		if self.Cur().kind == .LBrace {
+			_ = self.Advance()
+			for self.Cur().kind != .RBrace && self.Cur().kind != .Eof {
+				if self.Cur().kind == .Semi {
+					_ = self.Advance()
+					continue
+				}
+				options.Push(try self.ParseOptionStmt())
+			}
+			_ = try self.ExpectKind(.RBrace, "'}'")
+		} else {
+			_ = try self.ExpectKind(.Semi, "';'")
+		}
+
+		.Ok(RpcMethodDescriptor{
+			name: nameTok.text
+			inputType: inType
+			outputType: outType
+			clientStreaming: clientStream
+			serverStreaming: serverStream
+			options: options
+			line: start.line
+		})
+	}
+
+	fun ParseServiceDecl(var self) -> ServiceDescriptor ! ParseError {
+		let start = try self.ExpectWord("service")
+		let nameTok = try self.ExpectIdent("service name")
+		_ = try self.ExpectKind(.LBrace, "'{'")
+		let methods: List[RpcMethodDescriptor] = []
+		let options: List[ProtoOption] = []
+		for self.Cur().kind != .RBrace && self.Cur().kind != .Eof {
+			if self.Cur().kind == .Semi {
+				_ = self.Advance()
+				continue
+			}
+			if self.IsIdentWord("option") {
+				options.Push(try self.ParseOptionStmt())
+				continue
+			}
+			if self.IsIdentWord("rpc") {
+				methods.Push(try self.ParseRpcDecl())
+				continue
+			}
+			return .Err(self.ErrAt(self.Cur(), "expected 'rpc' or 'option' inside service '" + nameTok.text + "'"))
+		}
+		_ = try self.ExpectKind(.RBrace, "'}'")
+		.Ok(ServiceDescriptor{
+			name: nameTok.text
+			methods: methods
+			options: options
+			line: start.line
+		})
+	}
+}

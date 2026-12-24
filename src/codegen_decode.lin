@@ -1,0 +1,506 @@
+import std.fs
+import std.gen
+import std.os
+import std.strings
+import gen_kit
+
+def GenContext {
+	fun EmitFieldDecodeArm(var self, ownerLin: String, scope: List[String], f: FieldDescriptor) {
+		let linField = ToCamelCase(f.name)
+		self.w.Line((f.number as I64).ToString() + " => {")
+		self.w.Indent()
+
+		if f.isMap {
+			self.EmitMapDecodeArm(linField, f, scope)
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		let rt = self.ResolveType(scope, f.typeName)
+		if f.label == .Repeated {
+			if rt.kind == .Scalar && IsPackableScalarType(f.typeName) {
+				let expWire = ScalarWireTypeVariant(f.typeName)
+				let readOne = ScalarReadMethod(f.typeName)
+				let readPacked = ScalarReadPackedMethod(f.typeName)
+				self.w.Line("if tag.wireType == .LengthDelimited {")
+				self.w.Indent()
+				self.w.Line("let __vals = try r." + readPacked + "()")
+				self.w.Line("for __v in __vals {")
+				self.w.Indent()
+				self.w.Line("self." + linField + ".Push(__v)")
+				self.w.Dedent()
+				self.w.Line("}")
+				self.w.Dedent()
+				self.w.Line("} else if tag.wireType == ." + expWire + " {")
+				self.w.Indent()
+				self.w.Line("self." + linField + ".Push(try r." + readOne + "())")
+				self.w.Dedent()
+				self.w.Line("} else {")
+				self.w.Indent()
+				self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
+				self.w.Dedent()
+				self.w.Line("}")
+			} else if rt.kind == .Enum {
+				self.w.Line("if tag.wireType == .LengthDelimited {")
+				self.w.Indent()
+				self.w.Line("let __vals = try r.ReadPackedEnum()")
+				self.w.Line("for __ev in __vals {")
+				self.w.Indent()
+				self.w.Line("if let .Ok(__e) = " + rt.linName + ".FromProto(__ev) {")
+				self.w.Indent()
+				self.w.Line("self." + linField + ".Push(__e)")
+				self.w.Dedent()
+				self.w.Line("}")
+				self.w.Dedent()
+				self.w.Line("}")
+				self.w.Dedent()
+				self.w.Line("} else if tag.wireType == .Varint {")
+				self.w.Indent()
+				self.w.Line("let __ev = try r.ReadInt32()")
+				self.w.Line("if let .Ok(__e) = " + rt.linName + ".FromProto(__ev) {")
+				self.w.Indent()
+				self.w.Line("self." + linField + ".Push(__e)")
+				self.w.Dedent()
+				self.w.Line("}")
+				self.w.Dedent()
+				self.w.Line("} else {")
+				self.w.Indent()
+				self.w.Line("return .Err(.UnexpectedWireType(tag.fieldNumber, .LengthDelimited, tag.wireType))")
+				self.w.Dedent()
+				self.w.Line("}")
+			} else if rt.kind == .Scalar {
+				let readOne = ScalarReadMethod(f.typeName)
+				self.EmitExpectWire("tag", "LengthDelimited")
+				self.w.Line("self." + linField + ".Push(try r." + readOne + "())")
+			} else {
+				self.EmitExpectWire("tag", "LengthDelimited")
+				self.w.Line("var __subR = try r.ReadSubReader()")
+				self.w.Line("let __sub = try " + rt.linName + ".DecodeProtoFrom(var __subR)")
+				self.w.Line("self." + linField + ".Push(__sub)")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		if rt.kind == .Message {
+			let isRec = self.IsRecursiveField(ownerLin, rt.linName)
+			self.EmitExpectWire("tag", "LengthDelimited")
+			self.w.Line("var __subR = try r.ReadSubReader()")
+			self.w.Line("var __sub = match self." + linField + " {")
+			self.w.Indent()
+			if isRec {
+				self.w.Line(".Some(__existing) => *__existing")
+			} else {
+				self.w.Line(".Some(__existing) => __existing")
+			}
+			self.w.Line(".None => " + rt.linName + ".New()")
+			self.w.Dedent()
+			self.w.Line("}")
+			self.w.Line("_ = try __sub.MergeProtoFrom(var __subR)")
+			if isRec {
+				self.w.Line("self." + linField + " = .Some(box __sub)")
+			} else {
+				self.w.Line("self." + linField + " = .Some(__sub)")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		if rt.kind == .Enum {
+			self.EmitExpectWire("tag", "Varint")
+			self.w.Line("let __ev = try r.ReadInt32()")
+			self.w.Line("if let .Ok(__e) = " + rt.linName + ".FromProto(__ev) {")
+			self.w.Indent()
+			if f.label == .Optional {
+				self.w.Line("self." + linField + " = .Some(__e)")
+			} else {
+				self.w.Line("self." + linField + " = __e")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+			self.w.Dedent()
+			self.w.Line("}")
+			return
+		}
+
+		let expWire = ScalarWireTypeVariant(f.typeName)
+		let readMethod = ScalarReadMethod(f.typeName)
+		self.EmitExpectWire("tag", expWire)
+		if f.label == .Optional {
+			self.w.Line("self." + linField + " = .Some(try r." + readMethod + "())")
+		} else {
+			self.w.Line("self." + linField + " = try r." + readMethod + "()")
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	fun EmitOneofDecodeArms(var self, ownerLin: String, scope: List[String], oo: OneofDescriptor) {
+		let linField = ToCamelCase(oo.name)
+		for f in oo.fields {
+			let varName = ToPascalCase(f.name)
+			let rt = self.ResolveType(scope, f.typeName)
+			self.w.Line((f.number as I64).ToString() + " => {")
+			self.w.Indent()
+			match rt.kind {
+				.Scalar => {
+					let expWire = ScalarWireTypeVariant(f.typeName)
+					let readMethod = ScalarReadMethod(f.typeName)
+					self.EmitExpectWire("tag", expWire)
+					self.w.Line("self." + linField + " = .Some(." + varName + "(try r." + readMethod + "()))")
+				}
+				.Enum => {
+					self.EmitExpectWire("tag", "Varint")
+					self.w.Line("let __ev = try r.ReadInt32()")
+					self.w.Line("if let .Ok(__e) = " + rt.linName + ".FromProto(__ev) {")
+					self.w.Indent()
+					self.w.Line("self." + linField + " = .Some(." + varName + "(__e))")
+					self.w.Dedent()
+					self.w.Line("}")
+				}
+				.Message => {
+					let isRec = self.IsRecursiveField(ownerLin, rt.linName)
+					self.EmitExpectWire("tag", "LengthDelimited")
+					self.w.Line("var __subR = try r.ReadSubReader()")
+					self.w.Line("var __sub = " + rt.linName + ".New()")
+					self.w.Line("if let .Some(__cur) = self." + linField + " {")
+					self.w.Indent()
+					self.w.Line("match __cur {")
+					self.w.Indent()
+					if isRec {
+						self.w.Line("." + varName + "(__existing) => { __sub = *__existing }")
+					} else {
+						self.w.Line("." + varName + "(__existing) => { __sub = __existing }")
+					}
+					if oo.fields.Len() > 1 {
+						self.w.Line("_ => {}")
+					}
+					self.w.Dedent()
+					self.w.Line("}")
+					self.w.Dedent()
+					self.w.Line("}")
+					self.w.Line("_ = try __sub.MergeProtoFrom(var __subR)")
+					if isRec {
+						self.w.Line("self." + linField + " = .Some(." + varName + "(box __sub))")
+					} else {
+						self.w.Line("self." + linField + " = .Some(." + varName + "(__sub))")
+					}
+				}
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+		}
+	}
+
+	fun EmitMessage(var self, scope: List[String], linPrefix: String, msg: MessageDescriptor) {
+		let curScope = AppendScope(scope, msg.name)
+		let fullProto = self.FullProtoName(curScope)
+		let fallback = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(msg.name) } else { ToPascalCase(msg.name) }
+		let linName = self.msgLinNames.GetOr(fullProto, fallback)
+
+		// Emit nested enums and messages first so declarations are cleanly organized.
+		for ne in msg.nestedEnums {
+			self.EmitEnum(fullProto, linName, ne)
+		}
+		for nm in msg.nestedMessages {
+			self.EmitMessage(curScope, linName, nm)
+		}
+		for oo in msg.oneofs {
+			self.EmitOneofEnum(linName, curScope, oo)
+		}
+
+		let totalMembers = msg.fields.Len() + msg.oneofs.Len()
+
+		// Struct declaration
+		self.w.Blank()
+		if totalMembers == 0 {
+			self.w.Line("pub struct " + linName + " {}")
+		} else {
+			self.w.Line("pub struct " + linName + " {")
+			self.w.Indent()
+			for f in msg.fields {
+				let td = self.FieldLinTypeAndDefault(linName, curScope, f)
+				self.w.Line("pub " + ToCamelCase(f.name) + ": " + td.0 + " = " + td.1)
+			}
+			for oo in msg.oneofs {
+				let ooEnum = linName + "_" + ToPascalCase(oo.name)
+				self.w.Line("pub " + ToCamelCase(oo.name) + ": ?" + ooEnum + " = .None")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+		}
+
+		// Methods block
+		self.w.Blank()
+		self.w.Line("def " + linName + " {")
+		self.w.Indent()
+
+		// New() -> Msg
+		self.w.Line("pub fun New() -> " + linName + " {")
+		self.w.Indent()
+		if totalMembers == 0 {
+			self.w.Line(linName + "{}")
+		} else {
+			self.w.Line(linName + "{")
+			self.w.Indent()
+			for f in msg.fields {
+				let td = self.FieldLinTypeAndDefault(linName, curScope, f)
+				self.w.Line(ToCamelCase(f.name) + ": " + td.1)
+			}
+			for oo in msg.oneofs {
+				self.w.Line(ToCamelCase(oo.name) + ": .None")
+			}
+			self.w.Dedent()
+			self.w.Line("}")
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+
+		// EncodeProtoTo(self, var w: ProtoWriter)
+		self.w.Blank()
+		self.w.Line("pub fun EncodeProtoTo(self, var w: " + self.pbPrefix + "ProtoWriter) {")
+		self.w.Indent()
+		if totalMembers == 0 {
+			self.w.Line("_ = self")
+			self.w.Line("_ = w")
+		} else {
+			for f in msg.fields {
+				self.EmitFieldEncode(linName, curScope, f)
+			}
+			for oo in msg.oneofs {
+				self.EmitOneofEncode(linName, curScope, oo)
+			}
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+
+		// EncodeProto(self) -> List[U8]
+		self.w.Blank()
+		self.w.Line("pub fun EncodeProto(self) -> List[U8] {")
+		self.w.Indent()
+		self.w.Line("var w = " + self.pbPrefix + "ProtoWriter.New()")
+		self.w.Line("self.EncodeProtoTo(var w)")
+		self.w.Line("w.Bytes()")
+		self.w.Dedent()
+		self.w.Line("}")
+
+		// MergeProtoFrom(var self, var r: ProtoReader) -> Unit ! ProtoError
+		self.w.Blank()
+		self.w.Line("pub fun MergeProtoFrom(var self, var r: " + self.pbPrefix + "ProtoReader) -> Unit ! " + self.pbPrefix + "ProtoError {")
+		self.w.Indent()
+		if totalMembers == 0 {
+			self.w.Line("_ = self")
+		}
+		self.w.Line("for !r.IsEof() {")
+		self.w.Indent()
+		self.w.Line("let tag = try r.ReadTag()")
+		if totalMembers == 0 {
+			self.w.Line("_ = try r.SkipFieldTagged(tag)")
+		} else {
+			self.w.Line("match tag.fieldNumber as I64 {")
+			self.w.Indent()
+			for f in msg.fields {
+				self.EmitFieldDecodeArm(linName, curScope, f)
+			}
+			for oo in msg.oneofs {
+				self.EmitOneofDecodeArms(linName, curScope, oo)
+			}
+			self.w.Line("_ => {")
+			self.w.Indent()
+			self.w.Line("_ = try r.SkipFieldTagged(tag)")
+			self.w.Dedent()
+			self.w.Line("}")
+			self.w.Dedent()
+			self.w.Line("}")
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Line(".Ok(.())")
+		self.w.Dedent()
+		self.w.Line("}")
+
+		// DecodeProtoFrom(var r: ProtoReader) -> Msg ! ProtoError
+		self.w.Blank()
+		self.w.Line("pub fun DecodeProtoFrom(var r: " + self.pbPrefix + "ProtoReader) -> " + linName + " ! " + self.pbPrefix + "ProtoError {")
+		self.w.Indent()
+		self.w.Line("var msg = " + linName + ".New()")
+		self.w.Line("_ = try msg.MergeProtoFrom(var r)")
+		self.w.Line(".Ok(msg)")
+		self.w.Dedent()
+		self.w.Line("}")
+
+		// DecodeProto(data: List[U8]) -> Msg ! ProtoError
+		self.w.Blank()
+		self.w.Line("pub fun DecodeProto(data: List[U8]) -> " + linName + " ! " + self.pbPrefix + "ProtoError {")
+		self.w.Indent()
+		self.w.Line("var r = " + self.pbPrefix + "ProtoReader.New(data)")
+		self.w.Line(linName + ".DecodeProtoFrom(var r)")
+		self.w.Dedent()
+		self.w.Line("}")
+
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	// --- Emit Service Descriptor Metadata Constants ---
+
+	fun EmitService(var self, svc: ServiceDescriptor) {
+		let fullName = if self.fd.packageName.Len() > 0 { self.fd.packageName + "." + svc.name } else { svc.name }
+		let upperSvc = ToUpperSnakeCase(svc.name)
+		let pascalSvc = ToPascalCase(svc.name)
+
+		self.w.Blank()
+		self.w.Line("pub const " + upperSvc + "_SERVICE_NAME: String = " + QuoteLinStr(fullName))
+		for m in svc.methods {
+			let upperMeth = ToUpperSnakeCase(m.name)
+			let path = "/" + fullName + "/" + m.name
+			self.w.Line("pub const " + upperSvc + "_" + upperMeth + "_PATH: String = " + QuoteLinStr(path))
+		}
+
+		self.w.Blank()
+		self.w.Line("pub fun " + pascalSvc + "ServiceDescriptor() -> " + self.pbPrefix + "ServiceMetadata {")
+		self.w.Indent()
+		self.w.Line(self.pbPrefix + "ServiceMetadata{")
+		self.w.Indent()
+		self.w.Line("name: " + QuoteLinStr(svc.name))
+		self.w.Line("packageName: " + QuoteLinStr(self.fd.packageName))
+		self.w.Line("fullName: " + QuoteLinStr(fullName))
+		if svc.methods.Len() == 0 {
+			self.w.Line("methods: []")
+		} else {
+			self.w.Line("methods: [")
+			self.w.Indent()
+			var mi = 0
+			for m in svc.methods {
+				let suffix = if mi + 1 < svc.methods.Len() { "," } else { "" }
+				let path = "/" + fullName + "/" + m.name
+				self.w.Line(self.pbPrefix + "MethodMetadata{")
+				self.w.Indent()
+				self.w.Line("name: " + QuoteLinStr(m.name))
+				self.w.Line("fullPath: " + QuoteLinStr(path))
+				self.w.Line("inputType: " + QuoteLinStr(m.inputType))
+				self.w.Line("outputType: " + QuoteLinStr(m.outputType))
+				self.w.Line("clientStreaming: " + (if m.clientStreaming { "true" } else { "false" }))
+				self.w.Line("serverStreaming: " + (if m.serverStreaming { "true" } else { "false" }))
+				self.w.Dedent()
+				self.w.Line("}" + suffix)
+				mi += 1
+			}
+			self.w.Dedent()
+			self.w.Line("]")
+		}
+		self.w.Dedent()
+		self.w.Line("}")
+		self.w.Dedent()
+		self.w.Line("}")
+	}
+
+	fun Generate(var self) -> String {
+		let fds: List[FileDescriptor] = [self.fd]
+		self.GenerateAll(fds)
+	}
+
+	fun GenerateAll(var self, fds: List[FileDescriptor]) -> String {
+		if self.opts.emitBanner {
+			self.w.Line("// Code generated by lin-community/protobuf. DO NOT EDIT.")
+			if self.fd.name.Len() > 0 {
+				self.w.Line("// Source: " + self.fd.name)
+			}
+		}
+		var hasDecls = false
+		for fd in fds {
+			if fd.enums.Len() > 0 || fd.messages.Len() > 0 || fd.services.Len() > 0 {
+				hasDecls = true
+			}
+		}
+		if hasDecls && self.opts.protobufImport.Trim().Len() > 0 {
+			if self.opts.emitBanner {
+				self.w.Blank()
+			}
+			self.w.Line("import " + self.opts.protobufImport.Trim())
+		}
+
+		let emptyScope: List[String] = []
+		for fd in fds {
+			self.fd = fd
+			for en in fd.enums {
+				self.EmitEnum(fd.packageName, "", en)
+			}
+			for msg in fd.messages {
+				self.EmitMessage(emptyScope, "", msg)
+			}
+			for svc in fd.services {
+				self.EmitService(svc)
+			}
+		}
+		self.w.Build()
+	}
+}
+
+// ============================================================================
+// Scalar Type Mapping Helpers
+// ============================================================================
+
+fun QualifiedLinName(fullProto: String) -> String {
+	let parts = fullProto.Split(".")
+	let out: List[String] = []
+	for p in parts {
+		if p.Len() > 0 {
+			out.Push(ToPascalCase(p))
+		}
+	}
+	if out.Len() == 0 { return "Type" }
+	String.Join(out.AsSlice(), "_")
+}
+
+fun ComputeUniqueLinName(base: String, used: Set[String]) -> String {
+	if !used.Has(base) { return base }
+	var suffix = 2
+	var done = false
+	for !done {
+		let candidate = base + "_" + suffix.ToString()
+		if !used.Has(candidate) { return candidate }
+		suffix += 1
+	}
+	base
+}
+
+fun AppendScope(scope: List[String], seg: String) -> List[String] {
+	let out: List[String] = []
+	for s in scope {
+		out.Push(s)
+	}
+	out.Push(seg)
+	out
+}
+
+fun JoinScope(scope: List[String]) -> String {
+	let sb = StringBuilder.New()
+	var i = 0
+	for s in scope {
+		if i > 0 {
+			sb.Append(".")
+		}
+		sb.Append(s)
+		i += 1
+	}
+	sb.Build()
+}
+
+fun LastSegment(s: String) -> String {
+	var lastDot = -1
+	var i = 0
+	for i < s.Len() {
+		if s.ByteAt(i) == b'.' {
+			lastDot = i
+		}
+		i += 1
+	}
+	if lastDot >= 0 && lastDot + 1 < s.Len() {
+		return s.Slice(lastDot + 1, s.Len())
+	}
+	s
+}

@@ -1,0 +1,192 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Pure-Lin Protocol Buffers source code generator with `std.gen` (`phase = "pre"`) integration.
+- `pub struct CodegenOptions { pub protobufImport: String pub emitBanner: Bool pub sortMapKeys: Bool pub includeWellKnownTypes: Bool }` — Configuration options for Lin code generation from `.proto` descriptors.
+- `pub fun CodegenOptions.Default() -> CodegenOptions` — Returns default code generation options (`protobufImport = "protobuf"`, `emitBanner = true`, `sortMapKeys = true`).
+- `pub fun ToPascalCase(name: String) -> String` — Converts `snake_case` or `UPPER_SNAKE_CASE` into `PascalCase` (e.g. `user_name` -> `UserName`, `STATUS_OK` -> `StatusOk`).
+- `pub fun ToCamelCase(name: String) -> String` — Converts a `.proto` field identifier (`user_name`) into a valid Lin `camelCase` field name (`userName`).
+- `pub fun ToUpperSnakeCase(name: String) -> String` — Converts a `PascalCase` or `snake_case` identifier into `UPPER_SNAKE_CASE` for generated constants.
+- `pub fun GenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> String` — Generates idiomatic pure-Lin source code from a parsed `.proto` `FileDescriptor`.
+- `pub fun TryGenerateFile(fd: FileDescriptor, opts: CodegenOptions) -> Result[String,ParseError]` — Validates and generates idiomatic pure-Lin source code from a parsed `.proto` `FileDescriptor`.
+- `pub fun GenerateFromProtoSource(fileName: String, protoSource: String, opts: CodegenOptions) -> Result[String,ParseError]` — Parses `.proto` source text and generates Lin source code using the provided `CodegenOptions`.
+- `pub fun GenerateFromProtoSourceDefault(fileName: String, protoSource: String) -> Result[String,ParseError]` — Parses `.proto` source text and generates Lin source code using `CodegenOptions.Default()`.
+- `pub fun GenerateFromFiles(files: Map[String,String], entryFile: String) -> Result[String,ParseError]` — Multi-file `.proto` import code generation with a cross-file symbol table.
+- `pub fun GenerateFromFilesWithOptions(files: Map[String,String], entryFile: String, opts: CodegenOptions) -> Result[String,ParseError]` — Multi-file generation variant with explicit `CodegenOptions`.
+- `pub fun GenerateFiles(protoFiles: Map[String,String], opts: CodegenOptions) -> gen.GenOutput` — Generates Lin source files for a map of `protoPath -> protoSource`, packaging outputs and
+- `pub fun RunInput(inp: gen.GenInput, opts: CodegenOptions) -> I64` — Runs the protobuf `std.gen` generator against an explicit `std.gen.GenInput` context,
+- `pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64` — Entrypoint helper for `lin.toml` `[[generators]]` (`phase = "pre"`) and standalone CLI usage.
+- `pub fun RunCli() -> I64` — Standard `pub fun Main() -> I64 { protobuf.RunCli() }` entrypoint for `lin.toml` `[[generators]]` (`phase = "pre"`).
+- `pub fun RunGenerator() -> I64` — Alias for `RunCli()` matching `lin-community/derive` generator conventions.
+- `pub fun ProtoWriter.New() -> ProtoWriter` — Creates a new empty `ProtoWriter`.
+- `pub fun ProtoWriter.Len(self) -> I64` — Returns the number of bytes written so far.
+- `pub fun ProtoWriter.Reset(var self)` — Clears all written bytes while keeping the writer reusable.
+- `pub fun ProtoWriter.Bytes(self) -> List[U8]` — Returns a copy of the encoded bytes accumulated in this writer.
+- `pub fun ProtoWriter.WriteVarint(var self, val: U64)` — Appends an unsigned 64-bit integer as a base-128 varint (1 to 10 bytes).
+- `pub fun ProtoWriter.WriteInt32(var self, val: I32)` — Appends a signed 32-bit `int32` varint (negative values sign-extended to 64 bits per protobuf spec).
+- `pub fun ProtoWriter.WriteInt64(var self, val: I64)` — Appends a signed 64-bit `int64` varint.
+- `pub fun ProtoWriter.WriteUInt32(var self, val: U32)` — Appends an unsigned 32-bit `uint32` varint.
+- `pub fun ProtoWriter.WriteUInt64(var self, val: U64)` — Appends an unsigned 64-bit `uint64` varint.
+- `pub fun ProtoWriter.WriteSInt32(var self, val: I32)` — Appends a ZigZag-encoded `sint32` varint.
+- `pub fun ProtoWriter.WriteSInt64(var self, val: I64)` — Appends a ZigZag-encoded `sint64` varint.
+- `pub fun ProtoWriter.WriteBool(var self, val: Bool)` — Appends a `bool` varint (`0` or `1`).
+- `pub fun ProtoWriter.WriteFixed32(var self, val: U32)` — Appends a 32-bit little-endian `fixed32` integer.
+- `pub fun ProtoWriter.WriteSFixed32(var self, val: I32)` — Appends a signed 32-bit little-endian `sfixed32` integer.
+- `pub fun ProtoWriter.WriteFixed64(var self, val: U64)` — Appends a 64-bit little-endian `fixed64` integer.
+- `pub fun ProtoWriter.WriteSFixed64(var self, val: I64)` — Appends a signed 64-bit little-endian `sfixed64` integer.
+- `pub fun ProtoWriter.WriteFloat(var self, val: F32)` — Appends an IEEE-754 32-bit little-endian `float`.
+- `pub fun ProtoWriter.WriteDouble(var self, val: F64)` — Appends an IEEE-754 64-bit little-endian `double`.
+- `pub fun ProtoWriter.WriteTag(var self, fieldNum: I32, wireType: WireType)` — Appends a protobuf field tag `(fieldNum << 3) | wireType`.
+- `pub fun ProtoWriter.TryWriteTag(var self, fieldNum: I32, wireType: WireType) -> Result[Unit,ProtoError]` — Validates `fieldNum` and appends a protobuf field tag.
+- `pub fun ProtoWriter.WriteRawBytes(var self, data: List[U8])` — Appends raw bytes without a length prefix.
+- `pub fun ProtoWriter.WriteBytes(var self, data: List[U8])` — Appends a length-delimited byte slice (varint length followed by payload bytes).
+- `pub fun ProtoWriter.WriteString(var self, s: String)` — Appends a length-delimited UTF-8 string (varint byte length followed by UTF-8 bytes).
+- `pub fun ProtoWriter.WriteMessageBytes(var self, encoded: List[U8])` — Appends an already-encoded submessage payload with its varint length prefix.
+- `pub fun ProtoWriter.WriteInt32Field(var self, fieldNum: I32, val: I32)` — Writes a tagged `int32` field.
+- `pub fun ProtoWriter.WriteInt64Field(var self, fieldNum: I32, val: I64)` — Writes a tagged `int64` field.
+- `pub fun ProtoWriter.WriteUInt32Field(var self, fieldNum: I32, val: U32)` — Writes a tagged `uint32` field.
+- `pub fun ProtoWriter.WriteUInt64Field(var self, fieldNum: I32, val: U64)` — Writes a tagged `uint64` field.
+- `pub fun ProtoWriter.WriteSInt32Field(var self, fieldNum: I32, val: I32)` — Writes a tagged `sint32` field.
+- `pub fun ProtoWriter.WriteSInt64Field(var self, fieldNum: I32, val: I64)` — Writes a tagged `sint64` field.
+- `pub fun ProtoWriter.WriteBoolField(var self, fieldNum: I32, val: Bool)` — Writes a tagged `bool` field.
+- `pub fun ProtoWriter.WriteEnumField(var self, fieldNum: I32, val: I32)` — Writes a tagged `enum` field (encoded as signed 32-bit varint).
+- `pub fun ProtoWriter.WriteFixed32Field(var self, fieldNum: I32, val: U32)` — Writes a tagged `fixed32` field.
+- `pub fun ProtoWriter.WriteSFixed32Field(var self, fieldNum: I32, val: I32)` — Writes a tagged `sfixed32` field.
+- `pub fun ProtoWriter.WriteFixed64Field(var self, fieldNum: I32, val: U64)` — Writes a tagged `fixed64` field.
+- `pub fun ProtoWriter.WriteSFixed64Field(var self, fieldNum: I32, val: I64)` — Writes a tagged `sfixed64` field.
+- `pub fun ProtoWriter.WriteFloatField(var self, fieldNum: I32, val: F32)` — Writes a tagged `float` field.
+- `pub fun ProtoWriter.WriteDoubleField(var self, fieldNum: I32, val: F64)` — Writes a tagged `double` field.
+- `pub fun ProtoWriter.WriteStringField(var self, fieldNum: I32, val: String)` — Writes a tagged `string` field.
+- `pub fun ProtoWriter.WriteBytesField(var self, fieldNum: I32, val: List[U8])` — Writes a tagged `bytes` field.
+- `pub fun ProtoWriter.WriteMessageField(var self, fieldNum: I32, encoded: List[U8])` — Writes a tagged length-delimited submessage field.
+- `pub fun ProtoWriter.WritePackedVarint(var self, fieldNum: I32, vals: List[U64])` — Writes a packed repeated `varint` (`uint64`) field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedInt32(var self, fieldNum: I32, vals: List[I32])` — Writes a packed repeated `int32` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedInt64(var self, fieldNum: I32, vals: List[I64])` — Writes a packed repeated `int64` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedUInt32(var self, fieldNum: I32, vals: List[U32])` — Writes a packed repeated `uint32` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedUInt64(var self, fieldNum: I32, vals: List[U64])` — Writes a packed repeated `uint64` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedSInt32(var self, fieldNum: I32, vals: List[I32])` — Writes a packed repeated `sint32` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedSInt64(var self, fieldNum: I32, vals: List[I64])` — Writes a packed repeated `sint64` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedBool(var self, fieldNum: I32, vals: List[Bool])` — Writes a packed repeated `bool` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedFixed32(var self, fieldNum: I32, vals: List[U32])` — Writes a packed repeated `fixed32` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedSFixed32(var self, fieldNum: I32, vals: List[I32])` — Writes a packed repeated `sfixed32` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedFixed64(var self, fieldNum: I32, vals: List[U64])` — Writes a packed repeated `fixed64` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedSFixed64(var self, fieldNum: I32, vals: List[I64])` — Writes a packed repeated `sfixed64` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedFloat(var self, fieldNum: I32, vals: List[F32])` — Writes a packed repeated `float` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedDouble(var self, fieldNum: I32, vals: List[F64])` — Writes a packed repeated `double` field (no-op if `vals` is empty).
+- `pub fun ProtoWriter.WritePackedEnum(var self, fieldNum: I32, vals: List[I32])` — Writes a packed repeated `enum` field (no-op if `vals` is empty).
+- `pub struct ProtoReader { /* private fields */ }` — Binary wire format decoder for Protocol Buffers messages and primitives.
+- `pub fun ProtoReader.New(data: List[U8]) -> ProtoReader` — Creates a `ProtoReader` over the full byte list `data`.
+- `pub fun ProtoReader.FromRange(data: List[U8], start: I64, end: I64, maxDepth: I64) -> ProtoReader` — Creates a bounded `ProtoReader` over `data[start..end)` with explicit recursion limit.
+- `pub fun ProtoReader.IsEof(self) -> Bool` — Returns `true` when no unread bytes remain in this reader's window.
+- `pub fun ProtoReader.Remaining(self) -> I64` — Returns the number of unread bytes remaining in this reader's window.
+- `pub fun ProtoReader.Position(self) -> I64` — Returns the current absolute byte offset within the underlying buffer.
+- `pub fun ProtoReader.SetMaxDepth(var self, limit: I64)` — Sets the maximum submessage / group nesting depth (values <= 0 reset to `DEFAULT_RECURSION_LIMIT`).
+- `pub fun ProtoReader.ReadVarint(var self) -> Result[U64,ProtoError]` — Reads a base-128 unsigned 64-bit varint with strict 10-byte limit and overflow detection.
+- `pub fun ProtoReader.ReadTag(var self) -> Result[ProtoTag,ProtoError]` — Reads and validates the next protobuf field tag.
+- `pub fun ProtoReader.ReadInt32(var self) -> Result[I32,ProtoError]` — Reads a signed 32-bit `int32` varint.
+- `pub fun ProtoReader.ReadInt64(var self) -> Result[I64,ProtoError]` — Reads a signed 64-bit `int64` varint.
+- `pub fun ProtoReader.ReadUInt32(var self) -> Result[U32,ProtoError]` — Reads an unsigned 32-bit `uint32` varint.
+- `pub fun ProtoReader.ReadUInt64(var self) -> Result[U64,ProtoError]` — Reads an unsigned 64-bit `uint64` varint.
+- `pub fun ProtoReader.ReadSInt32(var self) -> Result[I32,ProtoError]` — Reads a ZigZag-encoded `sint32` varint.
+- `pub fun ProtoReader.ReadSInt64(var self) -> Result[I64,ProtoError]` — Reads a ZigZag-encoded `sint64` varint.
+- `pub fun ProtoReader.ReadBool(var self) -> Result[Bool,ProtoError]` — Reads a `bool` varint (non-zero is `true`).
+- `pub fun ProtoReader.ReadFixed32(var self) -> Result[U32,ProtoError]` — Reads a 32-bit little-endian `fixed32` integer.
+- `pub fun ProtoReader.ReadSFixed32(var self) -> Result[I32,ProtoError]` — Reads a signed 32-bit little-endian `sfixed32` integer.
+- `pub fun ProtoReader.ReadFixed64(var self) -> Result[U64,ProtoError]` — Reads a 64-bit little-endian `fixed64` integer.
+- `pub fun ProtoReader.ReadSFixed64(var self) -> Result[I64,ProtoError]` — Reads a signed 64-bit little-endian `sfixed64` integer.
+- `pub fun ProtoReader.ReadFloat(var self) -> Result[F32,ProtoError]` — Reads an IEEE-754 32-bit little-endian `float`.
+- `pub fun ProtoReader.ReadDouble(var self) -> Result[F64,ProtoError]` — Reads an IEEE-754 64-bit little-endian `double`.
+- `pub fun ProtoReader.ReadBytes(var self) -> Result[List[U8],ProtoError]` — Reads a length-delimited `bytes` payload.
+- `pub fun ProtoReader.ReadString(var self) -> Result[String,ProtoError]` — Reads a length-delimited UTF-8 `string` payload, validating RFC 3629 UTF-8 encoding.
+- `pub fun ProtoReader.ReadSubReader(var self) -> Result[ProtoReader,ProtoError]` — Reads a length-delimited submessage payload as a zero-copy bounded child `ProtoReader`
+- `pub fun ProtoReader.ReadPackedVarint(var self) -> Result[List[U64],ProtoError]` — Reads a length-delimited packed sequence of unsigned 64-bit varints.
+- `pub fun ProtoReader.ReadPackedInt32(var self) -> Result[List[I32],ProtoError]` — Reads a length-delimited packed sequence of `int32` values.
+- `pub fun ProtoReader.ReadPackedInt64(var self) -> Result[List[I64],ProtoError]` — Reads a length-delimited packed sequence of `int64` values.
+- `pub fun ProtoReader.ReadPackedUInt32(var self) -> Result[List[U32],ProtoError]` — Reads a length-delimited packed sequence of `uint32` values.
+- `pub fun ProtoReader.ReadPackedUInt64(var self) -> Result[List[U64],ProtoError]` — Reads a length-delimited packed sequence of `uint64` values.
+- `pub fun ProtoReader.ReadPackedSInt32(var self) -> Result[List[I32],ProtoError]` — Reads a length-delimited packed sequence of `sint32` values.
+- `pub fun ProtoReader.ReadPackedSInt64(var self) -> Result[List[I64],ProtoError]` — Reads a length-delimited packed sequence of `sint64` values.
+- `pub fun ProtoReader.ReadPackedBool(var self) -> Result[List[Bool],ProtoError]` — Reads a length-delimited packed sequence of `bool` values.
+- `pub fun ProtoReader.ReadPackedFixed32(var self) -> Result[List[U32],ProtoError]` — Reads a length-delimited packed sequence of `fixed32` values.
+- `pub fun ProtoReader.ReadPackedSFixed32(var self) -> Result[List[I32],ProtoError]` — Reads a length-delimited packed sequence of `sfixed32` values.
+- `pub fun ProtoReader.ReadPackedFixed64(var self) -> Result[List[U64],ProtoError]` — Reads a length-delimited packed sequence of `fixed64` values.
+- `pub fun ProtoReader.ReadPackedSFixed64(var self) -> Result[List[I64],ProtoError]` — Reads a length-delimited packed sequence of `sfixed64` values.
+- `pub fun ProtoReader.ReadPackedFloat(var self) -> Result[List[F32],ProtoError]` — Reads a length-delimited packed sequence of `float` values.
+- `pub fun ProtoReader.ReadPackedDouble(var self) -> Result[List[F64],ProtoError]` — Reads a length-delimited packed sequence of `double` values.
+- `pub fun ProtoReader.ReadPackedEnum(var self) -> Result[List[I32],ProtoError]` — Reads a length-delimited packed sequence of `enum` values (`I32`).
+- `pub fun ProtoReader.SkipField(var self, wireType: WireType) -> Result[Unit,ProtoError]` — Skips the payload of an unknown field whose tag had wire type `wireType`.
+- `pub fun ProtoReader.SkipFieldTagged(var self, tag: ProtoTag) -> Result[Unit,ProtoError]` — Skips an unknown field identified by `tag`, validating that `EndGroup` field numbers match `StartGroup`.
+- `pub fun ProtoReader.ReadRawField(var self, tag: ProtoTag) -> Result[List[U8],ProtoError]` — Skips and captures the raw wire bytes (including re-encoded tag) of an unknown field for preservation.
+- `pub enum ProtoSyntax { Proto2 Proto3 }` — Protocol Buffers schema syntax version (`proto2` or `proto3`).
+- `pub fun ProtoSyntax.AsString(self) -> String` — Returns `"proto2"` or `"proto3"`.
+- `pub enum FieldLabel { Implicit Optional Required Repeated }` — Cardinality / presence label on a message field.
+- `pub fun FieldLabel.AsString(self) -> String` — Returns the `.proto` keyword name (or `""` for implicit proto3 singular fields).
+- `pub struct ProtoOption { pub name: String pub value: String pub line: I64 }` — Option key-value pair attached to a file, message, field, enum, oneof, service, or RPC.
+- `pub struct ProtoImport { pub path: String pub isPublic: Bool pub isWeak: Bool pub line: I64 }` — An `import` statement inside a `.proto` file.
+- `pub struct ReservedRange { pub start: I32 pub end: I32 }` — Inclusive field or enum number range in a `reserved` declaration.
+- `pub struct FieldDescriptor { pub name: String pub number: I32 pub label: FieldLabel pub typeName: String pub isMap: Bool pub mapKeyType: String pub mapValueType: String pub oneofName: String pub options: List[ProtoOption] pub defaultValue: String pub hasPackedOption: Bool pub packedOptionValue: Bool pub line: I64 }` — Parsed field declaration inside a `message` or `oneof`.
+- `pub struct OneofDescriptor { pub name: String pub fields: List[FieldDescriptor] pub options: List[ProtoOption] pub line: I64 }` — Parsed `oneof` group inside a `message`.
+- `pub struct EnumValueDescriptor { pub name: String pub number: I32 pub options: List[ProtoOption] pub line: I64 }` — Parsed value entry inside an `enum`.
+- `pub struct EnumDescriptor { pub name: String pub values: List[EnumValueDescriptor] pub options: List[ProtoOption] pub allowAlias: Bool pub reservedNumbers: List[ReservedRange] pub reservedNames: List[String] pub line: I64 }` — Parsed `enum` declaration (top-level or nested).
+- `pub struct MessageDescriptor { pub name: String pub fields: List[FieldDescriptor] pub oneofs: List[OneofDescriptor] pub nestedMessages: List[MessageDescriptor] pub nestedEnums: List[EnumDescriptor] pub options: List[ProtoOption] pub reservedNumbers: List[ReservedRange] pub reservedNames: List[String] pub extensionRanges: List[ReservedRange] pub line: I64 }` — Parsed `message` declaration (top-level or nested).
+- `pub struct RpcMethodDescriptor { pub name: String pub inputType: String pub outputType: String pub clientStreaming: Bool pub serverStreaming: Bool pub options: List[ProtoOption] pub line: I64 }` — Parsed `rpc` method declaration inside a `service`.
+- `pub struct ServiceDescriptor { pub name: String pub methods: List[RpcMethodDescriptor] pub options: List[ProtoOption] pub line: I64 }` — Parsed `service` declaration.
+- `pub struct FileDescriptor { pub name: String pub syntax: ProtoSyntax pub packageName: String pub imports: List[ProtoImport] pub options: List[ProtoOption] pub messages: List[MessageDescriptor] pub enums: List[EnumDescriptor] pub services: List[ServiceDescriptor] }` — Parsed top-level `.proto` file descriptor.
+- `pub struct ParseError { pub file: String pub line: I64 pub col: I64 pub message: String }` — Lexer or parser diagnostic with 1-based line and column coordinates.
+- `pub fun ParseError.Format(self) -> String` — Formats this error as `file:line:col: message` (or `line:col: message` if `file` is empty).
+- `pub fun ParseError.ToString(self) -> String`
+- `pub fun IsScalarType(typeName: String) -> Bool` — Returns `true` if `typeName` is one of the 15 built-in Protocol Buffers scalar types.
+- `pub fun IsValidMapKeyType(typeName: String) -> Bool` — Returns `true` if `typeName` is a valid protobuf `map<K, V>` key type (integral, `bool`, or `string`).
+- `pub fun IsPackableScalarType(typeName: String) -> Bool` — Returns `true` if `typeName` is a packable scalar type (all scalars except `string` and `bytes`).
+- `pub fun ParseProto(source: String) -> Result[FileDescriptor,ParseError]` — Parses a `.proto` (proto2 or proto3) source string into a `FileDescriptor` AST.
+- `pub fun ParseProtoNamed(fileName: String, source: String) -> Result[FileDescriptor,ParseError]` — Parses a `.proto` source string associated with `fileName` (used in `ParseError` diagnostics).
+- `pub const MAX_FIELD_NUMBER: I32` — Maximum valid protobuf field number (`2^29 - 1 = 536870911`).
+- `pub const RESERVED_RANGE_START: I32` — First reserved implementation field number (`19000`).
+- `pub const RESERVED_RANGE_END: I32` — Last reserved implementation field number (`19999`).
+- `pub const DEFAULT_RECURSION_LIMIT: I64` — Default maximum nesting depth for length-delimited submessages and groups.
+- `pub const WIRE_VARINT: U32` — Wire type code for variable-length integers (`int32`, `int64`, `uint32`, `uint64`, `sint32`, `sint64`, `bool`, `enum`).
+- `pub const WIRE_FIXED64: U32` — Wire type code for 64-bit little-endian fixed values (`fixed64`, `sfixed64`, `double`).
+- `pub const WIRE_LENGTH_DELIMITED: U32` — Wire type code for length-delimited payloads (`string`, `bytes`, embedded messages, packed repeated fields).
+- `pub const WIRE_START_GROUP: U32` — Wire type code for deprecated proto2 start-group markers.
+- `pub const WIRE_END_GROUP: U32` — Wire type code for deprecated proto2 end-group markers.
+- `pub const WIRE_FIXED32: U32` — Wire type code for 32-bit little-endian fixed values (`fixed32`, `sfixed32`, `float`).
+- `pub enum WireType { Varint Fixed64 LengthDelimited StartGroup EndGroup Fixed32 }` — Protocol Buffers wire type discriminator.
+- `pub fun WireType.FromU32(raw: U32) -> Result[WireType,ProtoError]` — Converts a raw 3-bit wire type integer into a `WireType`.
+- `pub fun WireType.ToU32(self) -> U32` — Returns the 3-bit integer code for this wire type.
+- `pub fun WireType.Name(self) -> String` — Returns a human-readable name for this wire type.
+- `pub fun WireType.ToString(self) -> String`
+- `pub enum ProtoError { UnexpectedEof VarintOverflow InvalidWireType(U64) InvalidFieldNumber(I32) InvalidLength(I64) RecursionLimitExceeded InvalidUtf8 UnexpectedWireType(I32, WireType, WireType) InvalidEnumValue(I32) Custom(String) }` — Errors returned while decoding or validating Protocol Buffers wire data.
+- `pub fun ProtoError.Message(self) -> String` — Formats this error as a human-readable diagnostic message.
+- `pub fun ProtoError.ToString(self) -> String`
+- `pub struct ProtoTag { pub fieldNumber: I32 pub wireType: WireType }` — Decoded field tag consisting of a field number (`1..536870911`) and `WireType`.
+- `pub fun Tag(fieldNum: I32, wireType: WireType) -> U64` — Encodes `(fieldNum, wireType)` into a protobuf field tag varint value.
+- `pub fun ValidateFieldNumber(fieldNum: I32) -> Result[Unit,ProtoError]` — Validates a protobuf field number (1..536870911, excluding reserved 19000..19999).
+- `pub fun TryTag(fieldNum: I32, wireType: WireType) -> Result[U64,ProtoError]` — Validates `fieldNum` and encodes `(fieldNum, wireType)` into a protobuf field tag varint value.
+- `pub fun EncodeTag(fieldNum: I32, wireType: WireType) -> U64` — Alias for `Tag(fieldNum, wireType)`.
+- `pub fun DecodeTag(raw: U64) -> Result[ProtoTag,ProtoError]` — Decodes a raw varint tag into a validated `ProtoTag`.
+- `pub fun ZigZagEncode32(n: I32) -> U32` — ZigZag-encodes a signed 32-bit integer (`sint32`) into an unsigned 32-bit integer.
+- `pub fun ZigZagDecode32(u: U32) -> I32` — ZigZag-decodes an unsigned 32-bit integer back into a signed 32-bit integer (`sint32`).
+- `pub fun ZigZagEncode64(n: I64) -> U64` — ZigZag-encodes a signed 64-bit integer (`sint64`) into an unsigned 64-bit integer.
+- `pub fun ZigZagDecode64(u: U64) -> I64` — ZigZag-decodes an unsigned 64-bit integer back into a signed 64-bit integer (`sint64`).
+- `pub fun F32ToBits(v: F32) -> U32` — Reinterprets an IEEE-754 `F32` as its exact 32-bit unsigned integer bit pattern (zero FFI).
+- `pub fun F32FromBits(bits: U32) -> F32` — Reinterprets a 32-bit unsigned integer bit pattern as an exact IEEE-754 `F32` (zero FFI).
+- `pub fun F64ToBits(v: F64) -> U64` — Reinterprets an IEEE-754 `F64` as its exact 64-bit unsigned integer bit pattern (zero FFI).
+- `pub fun F64FromBits(bits: U64) -> F64` — Reinterprets a 64-bit unsigned integer bit pattern as an exact IEEE-754 `F64` (zero FFI).
+- `pub fun IsValidUtf8Range(data: List[U8], start: I64, end: I64) -> Bool` — Validates RFC 3629 UTF-8 byte sequence within `data[start..end)`.
+- `pub struct MethodMetadata { pub name: String pub fullPath: String pub inputType: String pub outputType: String pub clientStreaming: Bool pub serverStreaming: Bool }` — Runtime metadata describing a single RPC method declared in a `.proto` `service`.
+- `pub struct ServiceMetadata { pub name: String pub packageName: String pub fullName: String pub methods: List[MethodMetadata] }` — Runtime metadata describing a `.proto` `service` declaration.
+- `pub struct ProtoWriter { /* private fields */ }` — Binary wire format encoder for Protocol Buffers messages and primitives.
+
