@@ -1,8 +1,6 @@
 //! Pure-Lin Protocol Buffers source code generator with `std.gen` (`phase = "pre"`) integration.
 
-import std.fs
 import std.gen
-import std.os
 import std.strings
 import gen_kit
 
@@ -66,7 +64,9 @@ fun QuoteLinStr(s: String) -> String {
 
 fun ImportAliasOf(impPath: String) -> String {
 	let trimmed = impPath.Trim()
-	if trimmed.Len() == 0 { return "" }
+	if trimmed.Len() == 0 {
+		return ""
+	}
 	var lastDot = -1
 	var i = 0
 	for i < trimmed.Len() {
@@ -138,9 +138,21 @@ def GenContext {
 	}
 
 	fun RegisterEnum(var self, protoPrefix: String, linPrefix: String, en: EnumDescriptor) {
-		let fullProto = if protoPrefix.Len() > 0 { protoPrefix + "." + en.name } else { en.name }
-		let linName = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(en.name) } else { ToPascalCase(en.name) }
-		let defVar = if en.values.Len() > 0 { ToPascalCase(en.values[0].name) } else { "Unspecified" }
+		let fullProto = if protoPrefix.Len() > 0 {
+			protoPrefix + "." + en.name
+		} else {
+			en.name
+		}
+		let linName = if linPrefix.Len() > 0 {
+			linPrefix + "_" + ToPascalCase(en.name)
+		} else {
+			ToPascalCase(en.name)
+		}
+		let defVar = if en.values.Len() > 0 {
+			ToPascalCase(en.values[0].name)
+		} else {
+			"Unspecified"
+		}
 		self.enumLinNames.Set(fullProto, linName)
 		self.enumDefaultVariants.Set(fullProto, defVar)
 		for v in en.values {
@@ -149,8 +161,16 @@ def GenContext {
 	}
 
 	fun RegisterMessage(var self, protoPrefix: String, linPrefix: String, msg: MessageDescriptor) {
-		let fullProto = if protoPrefix.Len() > 0 { protoPrefix + "." + msg.name } else { msg.name }
-		let linName = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(msg.name) } else { ToPascalCase(msg.name) }
+		let fullProto = if protoPrefix.Len() > 0 {
+			protoPrefix + "." + msg.name
+		} else {
+			msg.name
+		}
+		let linName = if linPrefix.Len() > 0 {
+			linPrefix + "_" + ToPascalCase(msg.name)
+		} else {
+			ToPascalCase(msg.name)
+		}
 		self.msgLinNames.Set(fullProto, linName)
 		for ne in msg.nestedEnums {
 			self.RegisterEnum(fullProto, linName, ne)
@@ -224,8 +244,12 @@ def GenContext {
 	fun FullProtoName(self, scope: List[String]) -> String {
 		let pkg = self.fd.packageName
 		let joined = JoinScope(scope)
-		if pkg.Len() == 0 { return joined }
-		if joined.Len() == 0 { return pkg }
+		if pkg.Len() == 0 {
+			return joined
+		}
+		if joined.Len() == 0 {
+			return pkg
+		}
 		pkg + "." + joined
 	}
 
@@ -294,7 +318,11 @@ def GenContext {
 		var running = true
 		for running {
 			let prefix = self.ScopePrefix(scope, depth)
-			let candidate = if prefix.Len() > 0 { prefix + "." + rawType } else { rawType }
+			let candidate = if prefix.Len() > 0 {
+				prefix + "." + rawType
+			} else {
+				rawType
+			}
 			if let .Some(r) = self.TryLookupGlobal(candidate) {
 				return .Some(r)
 			}
@@ -326,7 +354,8 @@ def GenContext {
 					file: self.fd.name
 					line: f.line
 					col: 1
-					message: "unresolved type '" + f.mapValueType + "' on map field '" + f.name + "' in message '" + messageName + "'"
+					message: "unresolved type '" + f.mapValueType + "' on map field '" + f.name +
+						"' in message '" + messageName + "'"
 				})
 			}
 			return .Ok(.())
@@ -407,12 +436,18 @@ def GenContext {
 	}
 
 	fun CanReach(self, start: String, target: String, visited: Set[String]) -> Bool {
-		if start == target { return true }
-		if visited.Has(start) { return false }
+		if start == target {
+			return true
+		}
+		if visited.Has(start) {
+			return false
+		}
 		visited.Add(start)
 		if let .Some(nexts) = self.msgDeps.Get(start) {
 			for n in nexts {
-				if self.CanReach(n, target, visited) { return true }
+				if self.CanReach(n, target, visited) {
+					return true
+				}
 			}
 		}
 		false
@@ -426,10 +461,22 @@ def GenContext {
 	// --- Emit Enum ---
 
 	fun EmitEnum(var self, protoPrefix: String, linPrefix: String, en: EnumDescriptor) {
-		let fullProto = if protoPrefix.Len() > 0 { protoPrefix + "." + en.name } else { en.name }
-		let fallback = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(en.name) } else { ToPascalCase(en.name) }
+		let fullProto = if protoPrefix.Len() > 0 {
+			protoPrefix + "." + en.name
+		} else {
+			en.name
+		}
+		let fallback = if linPrefix.Len() > 0 {
+			linPrefix + "_" + ToPascalCase(en.name)
+		} else {
+			ToPascalCase(en.name)
+		}
 		let linName = self.enumLinNames.GetOr(fullProto, fallback)
-		let defaultVar = if en.values.Len() > 0 { ToPascalCase(en.values[0].name) } else { "Unspecified" }
+		let defaultVar = if en.values.Len() > 0 {
+			ToPascalCase(en.values[0].name)
+		} else {
+			"Unspecified"
+		}
 
 		self.w.Blank()
 		self.w.Line("pub enum " + linName + " {")
@@ -481,7 +528,9 @@ def GenContext {
 		self.w.Indent()
 		let seenNums: Set[I32] = []
 		for v in en.values {
-			if seenNums.Has(v.number) { continue }
+			if seenNums.Has(v.number) {
+				continue
+			}
 			seenNums.Add(v.number)
 			self.w.Line((v.number as I64).ToString() + " => .Ok(." + ToPascalCase(v.name) + ")")
 		}

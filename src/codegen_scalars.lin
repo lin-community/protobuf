@@ -1,6 +1,4 @@
-import std.fs
 import std.gen
-import std.os
 import std.strings
 import gen_kit
 
@@ -14,7 +12,15 @@ struct ScalarInfo {
 	readPackedMethod: String
 }
 
-fun ScalarInfoNew(linType: String, defaultExpr: String, wireVariant: String, writeMethod: String, writePackedMethod: String, readMethod: String, readPackedMethod: String) -> ScalarInfo {
+fun ScalarInfoNew(
+	linType: String,
+	defaultExpr: String,
+	wireVariant: String,
+	writeMethod: String,
+	writePackedMethod: String,
+	readMethod: String,
+	readPackedMethod: String,
+) -> ScalarInfo {
 	ScalarInfo{
 		linType: linType
 		defaultExpr: defaultExpr
@@ -29,21 +35,141 @@ fun ScalarInfoNew(linType: String, defaultExpr: String, wireVariant: String, wri
 /// Single source of truth for protobuf scalar type mappings (Lin type, defaults, wire types, reader/writer methods).
 fun ScalarInfoOf(protoType: String) -> ScalarInfo {
 	match protoType {
-		"int32" => ScalarInfoNew("I32", "0 as I32", "Varint", "WriteInt32Field", "WritePackedInt32", "ReadInt32", "ReadPackedInt32")
-		"sint32" => ScalarInfoNew("I32", "0 as I32", "Varint", "WriteSInt32Field", "WritePackedSInt32", "ReadSInt32", "ReadPackedSInt32")
-		"sfixed32" => ScalarInfoNew("I32", "0 as I32", "Fixed32", "WriteSFixed32Field", "WritePackedSFixed32", "ReadSFixed32", "ReadPackedSFixed32")
-		"int64" => ScalarInfoNew("I64", "0", "Varint", "WriteInt64Field", "WritePackedInt64", "ReadInt64", "ReadPackedInt64")
-		"sint64" => ScalarInfoNew("I64", "0", "Varint", "WriteSInt64Field", "WritePackedSInt64", "ReadSInt64", "ReadPackedSInt64")
-		"sfixed64" => ScalarInfoNew("I64", "0", "Fixed64", "WriteSFixed64Field", "WritePackedSFixed64", "ReadSFixed64", "ReadPackedSFixed64")
-		"uint32" => ScalarInfoNew("U32", "0u32", "Varint", "WriteUInt32Field", "WritePackedUInt32", "ReadUInt32", "ReadPackedUInt32")
-		"fixed32" => ScalarInfoNew("U32", "0u32", "Fixed32", "WriteFixed32Field", "WritePackedFixed32", "ReadFixed32", "ReadPackedFixed32")
-		"uint64" => ScalarInfoNew("U64", "0u64", "Varint", "WriteUInt64Field", "WritePackedUInt64", "ReadUInt64", "ReadPackedUInt64")
-		"fixed64" => ScalarInfoNew("U64", "0u64", "Fixed64", "WriteFixed64Field", "WritePackedFixed64", "ReadFixed64", "ReadPackedFixed64")
-		"bool" => ScalarInfoNew("Bool", "false", "Varint", "WriteBoolField", "WritePackedBool", "ReadBool", "ReadPackedBool")
-		"float" => ScalarInfoNew("F32", "0.0 as F32", "Fixed32", "WriteFloatField", "WritePackedFloat", "ReadFloat", "ReadPackedFloat")
-		"double" => ScalarInfoNew("F64", "0.0", "Fixed64", "WriteDoubleField", "WritePackedDouble", "ReadDouble", "ReadPackedDouble")
-		"string" => ScalarInfoNew("String", "\"\"", "LengthDelimited", "WriteStringField", "WritePackedInt64", "ReadString", "ReadPackedInt64")
-		"bytes" => ScalarInfoNew("List[U8]", "[]", "LengthDelimited", "WriteBytesField", "WritePackedInt64", "ReadBytes", "ReadPackedInt64")
+		"int32" => ScalarInfoNew(
+			"I32",
+			"0 as I32",
+			"Varint",
+			"WriteInt32Field",
+			"WritePackedInt32",
+			"ReadInt32",
+			"ReadPackedInt32",
+		)
+		"sint32" => ScalarInfoNew(
+			"I32",
+			"0 as I32",
+			"Varint",
+			"WriteSInt32Field",
+			"WritePackedSInt32",
+			"ReadSInt32",
+			"ReadPackedSInt32",
+		)
+		"sfixed32" => ScalarInfoNew(
+			"I32",
+			"0 as I32",
+			"Fixed32",
+			"WriteSFixed32Field",
+			"WritePackedSFixed32",
+			"ReadSFixed32",
+			"ReadPackedSFixed32",
+		)
+		"int64" => ScalarInfoNew(
+			"I64",
+			"0",
+			"Varint",
+			"WriteInt64Field",
+			"WritePackedInt64",
+			"ReadInt64",
+			"ReadPackedInt64",
+		)
+		"sint64" => ScalarInfoNew(
+			"I64",
+			"0",
+			"Varint",
+			"WriteSInt64Field",
+			"WritePackedSInt64",
+			"ReadSInt64",
+			"ReadPackedSInt64",
+		)
+		"sfixed64" => ScalarInfoNew(
+			"I64",
+			"0",
+			"Fixed64",
+			"WriteSFixed64Field",
+			"WritePackedSFixed64",
+			"ReadSFixed64",
+			"ReadPackedSFixed64",
+		)
+		"uint32" => ScalarInfoNew(
+			"U32",
+			"0u32",
+			"Varint",
+			"WriteUInt32Field",
+			"WritePackedUInt32",
+			"ReadUInt32",
+			"ReadPackedUInt32",
+		)
+		"fixed32" => ScalarInfoNew(
+			"U32",
+			"0u32",
+			"Fixed32",
+			"WriteFixed32Field",
+			"WritePackedFixed32",
+			"ReadFixed32",
+			"ReadPackedFixed32",
+		)
+		"uint64" => ScalarInfoNew(
+			"U64",
+			"0u64",
+			"Varint",
+			"WriteUInt64Field",
+			"WritePackedUInt64",
+			"ReadUInt64",
+			"ReadPackedUInt64",
+		)
+		"fixed64" => ScalarInfoNew(
+			"U64",
+			"0u64",
+			"Fixed64",
+			"WriteFixed64Field",
+			"WritePackedFixed64",
+			"ReadFixed64",
+			"ReadPackedFixed64",
+		)
+		"bool" => ScalarInfoNew(
+			"Bool",
+			"false",
+			"Varint",
+			"WriteBoolField",
+			"WritePackedBool",
+			"ReadBool",
+			"ReadPackedBool",
+		)
+		"float" => ScalarInfoNew(
+			"F32",
+			"0.0 as F32",
+			"Fixed32",
+			"WriteFloatField",
+			"WritePackedFloat",
+			"ReadFloat",
+			"ReadPackedFloat",
+		)
+		"double" => ScalarInfoNew(
+			"F64",
+			"0.0",
+			"Fixed64",
+			"WriteDoubleField",
+			"WritePackedDouble",
+			"ReadDouble",
+			"ReadPackedDouble",
+		)
+		"string" => ScalarInfoNew(
+			"String",
+			"\"\"",
+			"LengthDelimited",
+			"WriteStringField",
+			"WritePackedInt64",
+			"ReadString",
+			"ReadPackedInt64",
+		)
+		"bytes" => ScalarInfoNew(
+			"List[U8]",
+			"[]",
+			"LengthDelimited",
+			"WriteBytesField",
+			"WritePackedInt64",
+			"ReadBytes",
+			"ReadPackedInt64",
+		)
 		_ => ScalarInfoNew("I64", "0", "Varint", "WriteInt64Field", "WritePackedInt64", "ReadInt64", "ReadPackedInt64")
 	}
 }
@@ -86,7 +212,9 @@ fun NormalizeProtoPath(path: String) -> String {
 	let absolute = p.StartsWith("/")
 	let out: List[String] = []
 	for seg in p.Split("/") {
-		if seg.Len() == 0 || seg == "." { continue }
+		if seg.Len() == 0 || seg == "." {
+			continue
+		}
 		if seg == ".." {
 			if out.Len() > 0 && out[out.Len() - 1] != ".." {
 				_ = out.Pop()
@@ -98,7 +226,9 @@ fun NormalizeProtoPath(path: String) -> String {
 		}
 	}
 	let joined = String.Join(out.AsSlice(), "/")
-	if absolute { return "/" + joined }
+	if absolute {
+		return "/" + joined
+	}
 	joined
 }
 
@@ -111,18 +241,51 @@ fun DirOfPath(path: String) -> String {
 		}
 		i += 1
 	}
-	if lastSlash < 0 { return "" }
-	if lastSlash == 0 { return "/" }
+	if lastSlash < 0 {
+		return ""
+	}
+	if lastSlash == 0 {
+		return "/"
+	}
 	path.Slice(0, lastSlash)
 }
 
 /// Returns the minimal built-in `.proto` source for a supported Well-Known Type path.
 fun WellKnownTypeSource(path: String) -> ?String {
 	match path {
-		"google/protobuf/timestamp.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Timestamp {\n\tint64 seconds = 1;\n\tint32 nanos = 2;\n}\n")
-		"google/protobuf/duration.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Duration {\n\tint64 seconds = 1;\n\tint32 nanos = 2;\n}\n")
-		"google/protobuf/empty.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Empty {}\n")
-		"google/protobuf/any.proto" => .Some("syntax = \"proto3\";\npackage google.protobuf;\nmessage Any {\n\tstring type_url = 1;\n\tbytes value = 2;\n}\n")
+		"google/protobuf/timestamp.proto" => .Some("""
+			syntax = "proto3";
+			package google.protobuf;
+			message Timestamp {
+				int64 seconds = 1;
+				int32 nanos = 2;
+			}
+
+			""")
+		"google/protobuf/duration.proto" => .Some("""
+			syntax = "proto3";
+			package google.protobuf;
+			message Duration {
+				int64 seconds = 1;
+				int32 nanos = 2;
+			}
+
+			""")
+		"google/protobuf/empty.proto" => .Some("""
+			syntax = "proto3";
+			package google.protobuf;
+			message Empty {}
+
+			""")
+		"google/protobuf/any.proto" => .Some("""
+			syntax = "proto3";
+			package google.protobuf;
+			message Any {
+				string type_url = 1;
+				bytes value = 2;
+			}
+
+			""")
 		_ => .None
 	}
 }
@@ -140,7 +303,7 @@ def SchemaRegistry {
 		let visiting: List[String] = []
 		let visited: Set[String] = []
 		let order: List[String] = []
-		var reg = SchemaRegistry{
+		let reg = SchemaRegistry{
 			descriptors: [:]
 			opts: opts
 			visiting: visiting
@@ -178,22 +341,36 @@ def SchemaRegistry {
 	fun ResolveImportPath(self, importerPath: String, rawImport: String) -> ?String {
 		let impNorm = NormalizeProtoPath(rawImport)
 		if impNorm.StartsWith("/") {
-			if self.descriptors.Has(impNorm) { return .Some(impNorm) }
+			if self.descriptors.Has(impNorm) {
+				return .Some(impNorm)
+			}
 			return .None
 		}
 		let dir = DirOfPath(importerPath)
 		if dir.Len() > 0 {
-			let joined = if dir == "/" { "/" + impNorm } else { dir + "/" + impNorm }
+			let joined = if dir == "/" {
+				"/" + impNorm
+			} else {
+				dir + "/" + impNorm
+			}
 			let rel = NormalizeProtoPath(joined)
-			if self.descriptors.Has(rel) { return .Some(rel) }
+			if self.descriptors.Has(rel) {
+				return .Some(rel)
+			}
 		}
-		if self.descriptors.Has(impNorm) { return .Some(impNorm) }
+		if self.descriptors.Has(impNorm) {
+			return .Some(impNorm)
+		}
 		.None
 	}
 
 	fun LoadWellKnownType(var self, normPath: String) -> Bool {
-		if self.descriptors.Has(normPath) { return true }
-		if !self.opts.includeWellKnownTypes { return false }
+		if self.descriptors.Has(normPath) {
+			return true
+		}
+		if !self.opts.includeWellKnownTypes {
+			return false
+		}
 		match WellKnownTypeSource(normPath) {
 			.Some(src) => {
 				match ParseProtoNamed(normPath, src) {
@@ -210,7 +387,9 @@ def SchemaRegistry {
 
 	fun InVisiting(self, path: String) -> Bool {
 		for v in self.visiting {
-			if v == path { return true }
+			if v == path {
+				return true
+			}
 		}
 		false
 	}
@@ -226,7 +405,9 @@ def SchemaRegistry {
 	}
 
 	fun VisitClosure(var self, path: String) -> Unit ! ParseError {
-		if self.visited.Has(path) { return .Ok(.()) }
+		if self.visited.Has(path) {
+			return .Ok(.())
+		}
 		let fd = match self.descriptors.Get(path) {
 			.Some(d) => d
 			.None => return .Ok(.())
@@ -236,7 +417,11 @@ def SchemaRegistry {
 			let normImp = NormalizeProtoPath(imp.path)
 			let resolved: ?String = match self.ResolveImportPath(path, imp.path) {
 				.Some(p) => .Some(p)
-				.None => if self.LoadWellKnownType(normImp) { .Some(normImp) } else { .None }
+				.None => if self.LoadWellKnownType(normImp) {
+					.Some(normImp)
+				} else {
+					.None
+				}
 			}
 			let target = match resolved {
 				.Some(t) => t

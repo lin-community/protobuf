@@ -1,6 +1,4 @@
-import std.fs
 import std.gen
-import std.os
 import std.strings
 import gen_kit
 
@@ -13,7 +11,11 @@ def GenContext {
 		for f in oo.fields {
 			let rt = self.ResolveType(scope, f.typeName)
 			let varName = ToPascalCase(f.name)
-			let payloadType = if rt.kind == .Message && self.IsRecursiveField(ownerLin, rt.linName) { "^" + rt.linName } else { rt.linName }
+			let payloadType = if rt.kind == .Message && self.IsRecursiveField(ownerLin, rt.linName) {
+				"^" + rt.linName
+			} else {
+				rt.linName
+			}
 			self.w.Line(varName + "(" + payloadType + ")")
 		}
 		self.w.Dedent()
@@ -23,7 +25,9 @@ def GenContext {
 	fun HasDefaultOption(self, f: FieldDescriptor) -> Bool {
 		_ = self
 		for opt in f.options {
-			if opt.name == "default" { return true }
+			if opt.name == "default" {
+				return true
+			}
 		}
 		false
 	}
@@ -35,9 +39,9 @@ def GenContext {
 		for i < s.Len() {
 			let b = s.ByteAt(i)
 			if b == b'"' {
-				sb.Append("\\\"")
+				sb.Append(#"\""#)
 			} else if b == b'\\' {
-				sb.Append("\\\\")
+				sb.Append(#"\\"#)
 			} else if b == b'\n' {
 				sb.Append("\\n")
 			} else if b == b'\r' {
@@ -48,7 +52,7 @@ def GenContext {
 				sb.Append("\\u{")
 				let n = b as I64
 				let hex = "0123456789abcdef"
-				sb.AppendByte(hex.ByteAt(n >> 4 & 15))
+				sb.AppendByte(hex.ByteAt((n >> 4) & 15))
 				sb.AppendByte(hex.ByteAt(n & 15))
 				sb.AppendByte(b'}')
 			} else {
@@ -62,7 +66,9 @@ def GenContext {
 
 	fun BytesLiteralExpr(self, s: String) -> String {
 		_ = self
-		if s.Len() == 0 { return "[]" }
+		if s.Len() == 0 {
+			return "[]"
+		}
 		let sb = StringBuilder.New()
 		sb.AppendByte(b'[')
 		var i = 0
@@ -107,13 +113,25 @@ def GenContext {
 		_ = self
 		let low = raw.ToAsciiLower()
 		if low == "inf" || low == "infinity" || low == "+inf" || low == "+infinity" {
-			return if protoType == "float" { "(1.0 / 0.0) as F32" } else { "1.0 / 0.0" }
+			return if protoType == "float" {
+				"(1.0 / 0.0) as F32"
+			} else {
+				"1.0 / 0.0"
+			}
 		}
 		if low == "-inf" || low == "-infinity" {
-			return if protoType == "float" { "(-1.0 / 0.0) as F32" } else { "-1.0 / 0.0" }
+			return if protoType == "float" {
+				"(-1.0 / 0.0) as F32"
+			} else {
+				"-1.0 / 0.0"
+			}
 		}
 		if low == "nan" || low == "+nan" || low == "-nan" {
-			return if protoType == "float" { "(0.0 / 0.0) as F32" } else { "0.0 / 0.0" }
+			return if protoType == "float" {
+				"(0.0 / 0.0) as F32"
+			} else {
+				"0.0 / 0.0"
+			}
 		}
 		match protoType {
 			"int32" | "sint32" | "sfixed32" => raw + " as I32"
@@ -127,16 +145,31 @@ def GenContext {
 	}
 
 	fun ScalarDefaultWithOption(self, f: FieldDescriptor, protoType: String) -> String {
-		if !self.HasDefaultOption(f) { return ScalarDefaultExpr(protoType) }
-		if protoType == "string" { return self.LinStringLiteral(f.defaultValue) }
-		if protoType == "bytes" { return self.BytesLiteralExpr(f.defaultValue) }
+		if !self.HasDefaultOption(f) {
+			return ScalarDefaultExpr(protoType)
+		}
+		if protoType == "string" {
+			return self.LinStringLiteral(f.defaultValue)
+		}
+		if protoType == "bytes" {
+			return self.BytesLiteralExpr(f.defaultValue)
+		}
 		if protoType == "bool" {
-			return if f.defaultValue == "true" { "true" } else { "false" }
+			return if f.defaultValue == "true" {
+				"true"
+			} else {
+				"false"
+			}
 		}
 		self.NumericDefaultExpr(protoType, f.defaultValue)
 	}
 
-	fun FieldLinTypeAndDefault(self, ownerLin: String, scope: List[String], f: FieldDescriptor) -> struct(String, String) {
+	fun FieldLinTypeAndDefault(
+		self,
+		ownerLin: String,
+		scope: List[String],
+		f: FieldDescriptor,
+	) -> struct(String, String) {
 		if f.isMap {
 			let kt = ScalarLinType(f.mapKeyType)
 			let vtRes = self.ResolveType(scope, f.mapValueType)
@@ -144,7 +177,9 @@ def GenContext {
 		}
 
 		let rt = self.ResolveType(scope, f.typeName)
-		if f.label == .Repeated { return .("List[" + rt.linName + "]", "[]") }
+		if f.label == .Repeated {
+			return .("List[" + rt.linName + "]", "[]")
+		}
 		if rt.kind == .Message {
 			if self.IsRecursiveField(ownerLin, rt.linName) {
 				return .("?^" + rt.linName, ".None")
@@ -154,7 +189,10 @@ def GenContext {
 		if f.label == .Optional {
 			if self.HasDefaultOption(f) {
 				if rt.kind == .Enum {
-					let variant = self.enumValueVariants.GetOr(rt.protoType + "." + f.defaultValue, rt.enumDefaultVariant)
+					let variant = self.enumValueVariants.GetOr(
+						rt.protoType + "." + f.defaultValue,
+						rt.enumDefaultVariant,
+					)
 					return .("?" + rt.linName, ".Some(." + variant + ")")
 				}
 				return .("?" + rt.linName, ".Some(" + self.ScalarDefaultWithOption(f, f.typeName) + ")")
@@ -172,9 +210,15 @@ def GenContext {
 	}
 
 	fun ShouldPackField(self, f: FieldDescriptor, rt: ResolvedType) -> Bool {
-		if rt.kind == .Scalar && !IsPackableScalarType(f.typeName) { return false }
-		if rt.kind == .Message { return false }
-		if f.hasPackedOption { return f.packedOptionValue }
+		if rt.kind == .Scalar && !IsPackableScalarType(f.typeName) {
+			return false
+		}
+		if rt.kind == .Message {
+			return false
+		}
+		if f.hasPackedOption {
+			return f.packedOptionValue
+		}
 		self.fd.syntax == .Proto3
 	}
 
@@ -301,7 +345,11 @@ def GenContext {
 
 		if rt.kind == .Message {
 			let isRec = self.IsRecursiveField(ownerLin, rt.linName)
-			let callExpr = if isRec { "(*__sub).EncodeProto()" } else { "__sub.EncodeProto()" }
+			let callExpr = if isRec {
+				"(*__sub).EncodeProto()"
+			} else {
+				"__sub.EncodeProto()"
+			}
 			self.w.Line("if let .Some(__sub) = self." + linField + " {")
 			self.w.Indent()
 			self.w.Line("w.WriteMessageField(" + fnStr + ", " + callExpr + ")")
@@ -363,7 +411,11 @@ def GenContext {
 				}
 				.Message => {
 					let isRec = self.IsRecursiveField(ownerLin, rt.linName)
-					let enc = if isRec { "(*__v).EncodeProto()" } else { "__v.EncodeProto()" }
+					let enc = if isRec {
+						"(*__v).EncodeProto()"
+					} else {
+						"__v.EncodeProto()"
+					}
 					self.w.Line("." + varName + "(__v) => w.WriteMessageField(" + fnStr + ", " + enc + ")")
 				}
 			}

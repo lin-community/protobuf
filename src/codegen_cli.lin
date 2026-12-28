@@ -56,7 +56,11 @@ pub fun GenerateFromFiles(files: Map[String, String], entryFile: String) -> Stri
 }
 
 /// Multi-file generation variant with explicit `CodegenOptions`.
-pub fun GenerateFromFilesWithOptions(files: Map[String, String], entryFile: String, opts: CodegenOptions) -> String ! ParseError {
+pub fun GenerateFromFilesWithOptions(
+	files: Map[String, String],
+	entryFile: String,
+	opts: CodegenOptions,
+) -> String ! ParseError {
 	var reg = try SchemaRegistry.Load(files, opts)
 	let entryNorm = NormalizeProtoPath(entryFile)
 	if !reg.descriptors.Has(entryNorm) {
@@ -97,7 +101,11 @@ fun OutputFileNameForProto(protoPath: String, usedNames: Set[String]) -> String 
 		}
 		i += 1
 	}
-	var base = if lastSlash >= 0 { norm.Slice(lastSlash + 1, norm.Len()) } else { norm }
+	var base = if lastSlash >= 0 {
+		norm.Slice(lastSlash + 1, norm.Len())
+	} else {
+		norm
+	}
 	if base.EndsWith(".proto") {
 		base = base.Slice(0, base.Len() - 6)
 	}
@@ -115,10 +123,10 @@ fun OutputFileNameForProto(protoPath: String, usedNames: Set[String]) -> String 
 }
 
 /// Generates Lin source files for a map of `protoPath -> protoSource`, packaging outputs and
-/// source-mapped diagnostics into a `std.gen.GenOutput` (deterministic sorted path order).
-pub fun GenerateFiles(protoFiles: Map[String, String], opts: CodegenOptions) -> gen.GenOutput {
-	var out = gen.GenOutput.New()
-	var keys = protoFiles.Keys()
+/// source-mapped diagnostics into a `std.gen.Output` (deterministic sorted path order).
+pub fun GenerateFiles(protoFiles: Map[String, String], opts: CodegenOptions) -> gen.Output {
+	var out = gen.Output.New()
+	let keys = protoFiles.Keys()
 	keys.Sort()
 	let usedOutNames: Set[String] = []
 	for path in keys {
@@ -136,7 +144,7 @@ pub fun GenerateFiles(protoFiles: Map[String, String], opts: CodegenOptions) -> 
 	out
 }
 
-fun EmitOutputAndExitCode(out: gen.GenOutput, outputDir: String, diagOutPath: String) -> I64 {
+fun EmitOutputAndExitCode(out: gen.Output, outputDir: String, diagOutPath: String) -> I64 {
 	match out.EmitTo(outputDir, diagOutPath) {
 		.Ok(status) => status.ExitCode()
 		.Err(err) => {
@@ -146,10 +154,10 @@ fun EmitOutputAndExitCode(out: gen.GenOutput, outputDir: String, diagOutPath: St
 	}
 }
 
-/// Runs the protobuf `std.gen` generator against an explicit `std.gen.GenInput` context,
+/// Runs the protobuf `std.gen` generator against an explicit `std.gen.Input` context,
 /// writing `.pb.gen.lin` outputs and diagnostics. Returns `0` on success or `1` on error.
-pub fun RunInput(inp: gen.GenInput, opts: CodegenOptions) -> I64 {
-	var out = gen.GenOutput.New()
+pub fun RunInput(inp: gen.Input, opts: CodegenOptions) -> I64 {
+	var out = gen.Output.New()
 	if inp.inputs.Len() == 0 {
 		out.Error("lin.toml", 1, "protobuf generator requires at least one .proto file in [[generators]] inputs")
 		return EmitOutputAndExitCode(out, inp.outputDir, inp.diagOutPath)
@@ -237,7 +245,7 @@ pub fun RunCliWithOptions(defaultOpts: CodegenOptions) -> I64 {
 		return 1
 	}
 
-	if toStdout || singleOutFile.Len() > 0 && inp.inputs.Len() == 1 {
+	if toStdout || (singleOutFile.Len() > 0 && inp.inputs.Len() == 1) {
 		if inp.inputs.Len() == 0 {
 			os.WriteStderr("protobuf: no input .proto file specified\n")
 			return 1

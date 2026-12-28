@@ -129,7 +129,8 @@ def ProtoError {
 			.InvalidLength(len) => "protobuf: invalid length " + len.ToString()
 			.RecursionLimitExceeded => "protobuf: recursion limit exceeded"
 			.InvalidUtf8 => "protobuf: invalid UTF-8 string payload"
-			.UnexpectedWireType(fnum, exp, got) => "protobuf: field " + (fnum as I64).ToString() + " expected wire type " + exp.Name() + ", got " + got.Name()
+			.UnexpectedWireType(fnum, exp, got) => "protobuf: field " + (fnum as I64).ToString() + " expected wire type " +
+				exp.Name() + ", got " + got.Name()
 			.InvalidEnumValue(v) => "protobuf: invalid enum value " + (v as I64).ToString()
 			.Custom(msg) => "protobuf: " + msg
 		}
@@ -175,7 +176,7 @@ pub fun ValidateFieldNumber(fieldNum: I32) -> Unit ! ProtoError {
 /// Validates `fieldNum` and encodes `(fieldNum, wireType)` into a protobuf field tag varint value.
 pub fun TryTag(fieldNum: I32, wireType: WireType) -> U64 ! ProtoError {
 	try ValidateFieldNumber(fieldNum)
-	.Ok(fieldNum as U64 << 3u64 | wireType.ToU32() as U64)
+	.Ok(((fieldNum as U64) << 3u64) | (wireType.ToU32() as U64))
 }
 
 /// Alias for `Tag(fieldNum, wireType)`.

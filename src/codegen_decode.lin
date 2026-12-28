@@ -1,6 +1,4 @@
-import std.fs
 import std.gen
-import std.os
 import std.strings
 import gen_kit
 
@@ -198,7 +196,11 @@ def GenContext {
 	fun EmitMessage(var self, scope: List[String], linPrefix: String, msg: MessageDescriptor) {
 		let curScope = AppendScope(scope, msg.name)
 		let fullProto = self.FullProtoName(curScope)
-		let fallback = if linPrefix.Len() > 0 { linPrefix + "_" + ToPascalCase(msg.name) } else { ToPascalCase(msg.name) }
+		let fallback = if linPrefix.Len() > 0 {
+			linPrefix + "_" + ToPascalCase(msg.name)
+		} else {
+			ToPascalCase(msg.name)
+		}
 		let linName = self.msgLinNames.GetOr(fullProto, fallback)
 
 		// Emit nested enums and messages first so declarations are cleanly organized.
@@ -289,7 +291,8 @@ def GenContext {
 
 		// MergeProtoFrom(var self, var r: ProtoReader) -> Unit ! ProtoError
 		self.w.Blank()
-		self.w.Line("pub fun MergeProtoFrom(var self, var r: " + self.pbPrefix + "ProtoReader) -> Unit ! " + self.pbPrefix + "ProtoError {")
+		self.w.Line("pub fun MergeProtoFrom(var self, var r: " + self.pbPrefix + "ProtoReader) -> Unit ! " +
+			self.pbPrefix + "ProtoError {")
 		self.w.Indent()
 		if totalMembers == 0 {
 			self.w.Line("_ = self")
@@ -324,7 +327,8 @@ def GenContext {
 
 		// DecodeProtoFrom(var r: ProtoReader) -> Msg ! ProtoError
 		self.w.Blank()
-		self.w.Line("pub fun DecodeProtoFrom(var r: " + self.pbPrefix + "ProtoReader) -> " + linName + " ! " + self.pbPrefix + "ProtoError {")
+		self.w.Line("pub fun DecodeProtoFrom(var r: " + self.pbPrefix + "ProtoReader) -> " + linName +
+			" ! " + self.pbPrefix + "ProtoError {")
 		self.w.Indent()
 		self.w.Line("var msg = " + linName + ".New()")
 		self.w.Line("_ = try msg.MergeProtoFrom(var r)")
@@ -348,7 +352,11 @@ def GenContext {
 	// --- Emit Service Descriptor Metadata Constants ---
 
 	fun EmitService(var self, svc: ServiceDescriptor) {
-		let fullName = if self.fd.packageName.Len() > 0 { self.fd.packageName + "." + svc.name } else { svc.name }
+		let fullName = if self.fd.packageName.Len() > 0 {
+			self.fd.packageName + "." + svc.name
+		} else {
+			svc.name
+		}
 		let upperSvc = ToUpperSnakeCase(svc.name)
 		let pascalSvc = ToPascalCase(svc.name)
 
@@ -452,17 +460,23 @@ fun QualifiedLinName(fullProto: String) -> String {
 			out.Push(ToPascalCase(p))
 		}
 	}
-	if out.Len() == 0 { return "Type" }
+	if out.Len() == 0 {
+		return "Type"
+	}
 	String.Join(out.AsSlice(), "_")
 }
 
 fun ComputeUniqueLinName(base: String, used: Set[String]) -> String {
-	if !used.Has(base) { return base }
+	if !used.Has(base) {
+		return base
+	}
 	var suffix = 2
-	var done = false
+	let done = false
 	for !done {
 		let candidate = base + "_" + suffix.ToString()
-		if !used.Has(candidate) { return candidate }
+		if !used.Has(candidate) {
+			return candidate
+		}
 		suffix += 1
 	}
 	base

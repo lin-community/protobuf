@@ -1,7 +1,10 @@
-import bytes
-
 def Parser {
-	fun ParseReservedStmt(var self, outRanges: List[ReservedRange], outNames: List[String], allowNegative: Bool) -> Unit ! ParseError {
+	fun ParseReservedStmt(
+		var self,
+		outRanges: List[ReservedRange],
+		outNames: List[String],
+		allowNegative: Bool,
+	) -> Unit ! ParseError {
 		_ = try self.ExpectWord("reserved")
 		if self.Cur().kind == .StringLit {
 			for {
@@ -25,7 +28,11 @@ def Parser {
 					_ = self.Advance()
 					if self.IsIdentWord("max") {
 						_ = self.Advance()
-						hi = if allowNegative { 2147483647 as I32 } else { MAX_FIELD_NUMBER }
+						hi = if allowNegative {
+							2147483647 as I32
+						} else {
+							MAX_FIELD_NUMBER
+						}
 					} else {
 						hi = try self.ParseSignedInt32("reserved range end")
 					}
@@ -140,7 +147,8 @@ def Parser {
 						file: self.file
 						line: v.line
 						col: 1
-						message: "duplicate enum number " + (v.number as I64).ToString() + " in enum '" + nameTok.text + "' (set option allow_alias = true to allow aliases)"
+						message: "duplicate enum number " + (v.number as I64).ToString() + " in enum '" +
+							nameTok.text + "' (set option allow_alias = true to allow aliases)"
 					})
 				}
 				seenNums.Add(v.number)
@@ -234,7 +242,9 @@ def Parser {
 				_ = self.Advance()
 				continue
 			}
-			if self.IsIdentWord("option") && (self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals || self.PeekOffset(2).kind == .Dot) {
+			if self.IsIdentWord("option") &&
+					(self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals ||
+					self.PeekOffset(2).kind == .Dot) {
 				options.Push(try self.ParseOptionStmt())
 				continue
 			}
@@ -251,15 +261,21 @@ def Parser {
 
 	fun StartsWithFieldLabel(self) -> Bool {
 		let t0 = self.Cur()
-		if t0.kind != .Ident { return false }
+		if t0.kind != .Ident {
+			return false
+		}
 		if t0.text != "optional" && t0.text != "required" && t0.text != "repeated" {
 			return false
 		}
 		// Distinguish `optional string x = 1;` (label) from `optional x = 1;` (type named `optional`).
 		let t1 = self.PeekOffset(1)
 		let t2 = self.PeekOffset(2)
-		if t1.kind == .Dot { return true }
-		if t1.kind == .Ident && t2.kind == .Equals { return false }
+		if t1.kind == .Dot {
+			return true
+		}
+		if t1.kind == .Ident && t2.kind == .Equals {
+			return false
+		}
 		true
 	}
 
@@ -288,7 +304,8 @@ def Parser {
 				_ = self.Advance()
 				continue
 			}
-			if self.IsIdentWord("message") && self.PeekOffset(1).kind == .Ident && self.PeekOffset(2).kind == .LBrace {
+			if self.IsIdentWord("message") && self.PeekOffset(1).kind == .Ident &&
+					self.PeekOffset(2).kind == .LBrace {
 				nestedMsgs.Push(try self.ParseMessageDecl())
 				continue
 			}
@@ -304,7 +321,8 @@ def Parser {
 							file: self.file
 							line: f.line
 							col: 1
-							message: "duplicate field number " + (f.number as I64).ToString() + " in message '" + nameTok.text + "'"
+							message: "duplicate field number " + (f.number as I64).ToString() +
+								" in message '" + nameTok.text + "'"
 						})
 					}
 					if seenFieldNames.Has(f.name) {
@@ -344,7 +362,8 @@ def Parser {
 				fields.Push(mf)
 				continue
 			}
-			if self.IsIdentWord("reserved") && (self.PeekOffset(1).kind == .IntLit || self.PeekOffset(1).kind == .StringLit) {
+			if self.IsIdentWord("reserved") &&
+					(self.PeekOffset(1).kind == .IntLit || self.PeekOffset(1).kind == .StringLit) {
 				_ = try self.ParseReservedStmt(resRanges, resNames, false)
 				continue
 			}
@@ -352,7 +371,9 @@ def Parser {
 				_ = try self.ParseExtensionsStmt(extRanges)
 				continue
 			}
-			if self.IsIdentWord("option") && (self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals || self.PeekOffset(2).kind == .Dot) {
+			if self.IsIdentWord("option") &&
+					(self.PeekOffset(1).kind == .LParen || self.PeekOffset(2).kind == .Equals ||
+					self.PeekOffset(2).kind == .Dot) {
 				options.Push(try self.ParseOptionStmt())
 				continue
 			}

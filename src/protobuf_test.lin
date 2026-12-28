@@ -8,10 +8,14 @@ import std.strings
 import std.testing
 
 fun BytesEq(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	var i = 0
 	for i < a.Len() {
-		if a[i] != b[i] { return false }
+		if a[i] != b[i] {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -26,7 +30,7 @@ fun HexBytes(bs: List[U8]) -> String {
 			sb.Append(" ")
 		}
 		let v = bs[i] as I64
-		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+		sb.AppendByte(hex.ByteAt((v >> 4) & 15))
 		sb.AppendByte(hex.ByteAt(v & 15))
 		i += 1
 	}
@@ -59,24 +63,42 @@ fun IndexOfOrFail(t: ^testing.Test, haystack: String, needle: String) -> I64 {
 
 fun FindLocalLinBinary() -> String {
 	let envBin = os.Env("LIN_BIN")
-	if envBin.Len() > 0 && fs.Exists(envBin) { return envBin }
+	if envBin.Len() > 0 && fs.Exists(envBin) {
+		return envBin
+	}
 	let linHome = os.Env("LIN_HOME")
 	if linHome.Len() > 0 {
-		let homeBin = if BuildTarget.OS == .Windows { linHome + "/bin/lin.exe" } else { linHome + "/bin/lin" }
-		if fs.Exists(homeBin) { return homeBin }
+		let homeBin = if BuildTarget.OS == .Windows {
+			linHome + "/bin/lin.exe"
+		} else {
+			linHome + "/bin/lin"
+		}
+		if fs.Exists(homeBin) {
+			return homeBin
+		}
 	}
 	if BuildTarget.OS == .Windows {
-		if fs.Exists("./lin/.lin/bin/lin.exe") { return "./lin/.lin/bin/lin.exe" }
-		if fs.Exists("../lin/.lin/bin/lin.exe") { return "../lin/.lin/bin/lin.exe" }
+		if fs.Exists("./lin/.lin/bin/lin.exe") {
+			return "./lin/.lin/bin/lin.exe"
+		}
+		if fs.Exists("../lin/.lin/bin/lin.exe") {
+			return "../lin/.lin/bin/lin.exe"
+		}
 	} else {
-		if fs.Exists("./lin/.lin/bin/lin") { return "./lin/.lin/bin/lin" }
-		if fs.Exists("../lin/.lin/bin/lin") { return "../lin/.lin/bin/lin" }
+		if fs.Exists("./lin/.lin/bin/lin") {
+			return "./lin/.lin/bin/lin"
+		}
+		if fs.Exists("../lin/.lin/bin/lin") {
+			return "../lin/.lin/bin/lin"
+		}
 	}
 	""
 }
 
 fun FindLocalProtobufDir() -> String {
-	if fs.Exists("./lin.toml") && fs.Exists("./src/wire.lin") { return "." }
+	if fs.Exists("./lin.toml") && fs.Exists("./src/wire.lin") {
+		return "."
+	}
 	if fs.Exists("./protobuf/lin.toml") && fs.Exists("./protobuf/src/wire.lin") {
 		return "./protobuf"
 	}
@@ -84,6 +106,22 @@ fun FindLocalProtobufDir() -> String {
 }
 
 fun RelPathFromDir(fromDir: String, targetDir: String) -> String {
+	if fromDir.StartsWith("/") {
+		if targetDir.StartsWith("/") {
+			return targetDir
+		}
+		let cwd = match os.Cwd() {
+			.Ok(p) => p
+			.Err(_) => return targetDir
+		}
+		if targetDir == "." {
+			return cwd
+		}
+		if targetDir.StartsWith("./") {
+			return cwd + "/" + targetDir.Slice(2, targetDir.Len())
+		}
+		return cwd + "/" + targetDir
+	}
 	let sb = StringBuilder.New()
 	var segCount = 0
 	for seg in fromDir.Split("/") {
@@ -96,7 +134,9 @@ fun RelPathFromDir(fromDir: String, targetDir: String) -> String {
 		}
 	}
 	let up = sb.Build()
-	if targetDir == "." { return up }
+	if targetDir == "." {
+		return up
+	}
 	if targetDir.StartsWith("./") {
 		return up + "/" + targetDir.Slice(2, targetDir.Len())
 	}
@@ -166,7 +206,10 @@ fun TestWireSpecVectorsVarintStringSubmessagePacked(t: ^testing.Test) {
 	var w2 = ProtoWriter.New()
 	w2.WriteStringField(2 as I32, "testing")
 	let b2 = w2.Bytes()
-	t.Assert(BytesEq(b2, [0x12u8, 0x07u8, 0x74u8, 0x65u8, 0x73u8, 0x74u8, 0x69u8, 0x6Eu8, 0x67u8]), "Test2 bytes: " + HexBytes(b2))
+	t.Assert(
+		BytesEq(b2, [0x12u8, 0x07u8, 0x74u8, 0x65u8, 0x73u8, 0x74u8, 0x69u8, 0x6Eu8, 0x67u8]),
+		"Test2 bytes: " + HexBytes(b2),
+	)
 	var r2 = ProtoReader.New(b2)
 	let tag2 = match r2.ReadTag() {
 		.Ok(v) => v
@@ -223,7 +266,10 @@ fun TestWireSpecVectorsVarintStringSubmessagePacked(t: ^testing.Test) {
 	var w4 = ProtoWriter.New()
 	w4.WritePackedInt32(4 as I32, [3 as I32, 270 as I32, 86942 as I32])
 	let b4 = w4.Bytes()
-	t.Assert(BytesEq(b4, [0x22u8, 0x06u8, 0x03u8, 0x8Eu8, 0x02u8, 0x9Eu8, 0xA7u8, 0x05u8]), "Test4 bytes: " + HexBytes(b4))
+	t.Assert(
+		BytesEq(b4, [0x22u8, 0x06u8, 0x03u8, 0x8Eu8, 0x02u8, 0x9Eu8, 0xA7u8, 0x05u8]),
+		"Test4 bytes: " + HexBytes(b4),
+	)
 	var r4 = ProtoReader.New(b4)
 	let tag4 = match r4.ReadTag() {
 		.Ok(v) => v
@@ -327,10 +373,13 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 		}
 	}
 
-	t.Equal((match rp.ReadSFixed32() {
-		.Ok(v) => v
-		.Err(_) => 0 as I32
-	}) as I64, -123456)
+	t.Equal(
+		(match rp.ReadSFixed32() {
+			.Ok(v) => v
+			.Err(_) => 0 as I32
+		}) as I64,
+		-123456,
+	)
 
 	_ = match rp.ReadTag() {
 		.Ok(v) => v
@@ -353,10 +402,13 @@ fun TestWireZigZagFixedAndIeee754Floats(t: ^testing.Test) {
 		}
 	}
 
-	t.Equal(match rp.ReadSFixed64() {
-		.Ok(v) => v
-		.Err(_) => 0
-	}, -987654321012345)
+	t.Equal(
+		match rp.ReadSFixed64() {
+			.Ok(v) => v
+			.Err(_) => 0
+		},
+		-987654321012345,
+	)
 
 	_ = match rp.ReadTag() {
 		.Ok(v) => v
@@ -565,10 +617,13 @@ fun TestWireSkipFieldUnknownPreservationAndMalformedErrors(t: ^testing.Test) {
 	var rBadLen = ProtoReader.New([0x05u8, 0x41u8, 0x42u8])
 	match rBadLen.ReadBytes() {
 		.Ok(_) => t.Fail("expected InvalidLength on overlong length prefix")
-		.Err(e) => t.Assert(match e {
-			.InvalidLength(5) => true
-			_ => false
-		}, "expected InvalidLength(5), got " + e.Message())
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(5) => true
+				_ => false
+			},
+			"expected InvalidLength(5), got " + e.Message(),
+		)
 	}
 
 	// 7. Invalid UTF-8 in ReadString (surrogate U+D800: ED A0 80)
@@ -775,7 +830,7 @@ fun TestParseProto2AndSyntaxErrorDiagnostics(t: ^testing.Test) {
 	t.Assert(fd.messages[0].fields[2].hasPackedOption && fd.messages[0].fields[2].packedOptionValue)
 
 	// Error 1: required in proto3
-	match ParseProtoNamed("bad1.proto", "syntax = \"proto3\";\nmessage M {\n  required int32 a = 1;\n}\n") {
+	match ParseProtoNamed("bad1.proto", #"syntax = "proto3";\#nmessage M {\#n  required int32 a = 1;\#n}\#n"#) {
 		.Ok(_) => t.Fail("expected error for required in proto3")
 		.Err(e) => {
 			t.Equal(e.file, "bad1.proto")
@@ -785,31 +840,31 @@ fun TestParseProto2AndSyntaxErrorDiagnostics(t: ^testing.Test) {
 	}
 
 	// Error 2: reserved implementation field number 19000
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 19000; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 19000; }"#) {
 		.Ok(_) => t.Fail("expected error for field number 19000")
 		.Err(e) => t.Assert(e.message.Contains("19000..19999"))
 	}
 
 	// Error 3: duplicate field number
-	match ParseProto("syntax = \"proto3\"; message M { int32 a = 1; string b = 1; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 a = 1; string b = 1; }"#) {
 		.Ok(_) => t.Fail("expected error for duplicate field number")
 		.Err(e) => t.Assert(e.message.Contains("duplicate field number"))
 	}
 
 	// Error 4: duplicate enum value without allow_alias
-	match ParseProto("syntax = \"proto3\"; enum E { A = 0; B = 0; }") {
+	match ParseProto(#"syntax = "proto3"; enum E { A = 0; B = 0; }"#) {
 		.Ok(_) => t.Fail("expected error for duplicate enum number")
 		.Err(e) => t.Assert(e.message.Contains("allow_alias"))
 	}
 
 	// Error 5: invalid map key type
-	match ParseProto("syntax = \"proto3\"; message M { map<float, string> m = 1; }") {
+	match ParseProto(#"syntax = "proto3"; message M { map<float, string> m = 1; }"#) {
 		.Ok(_) => t.Fail("expected error for map<float, ...>")
 		.Err(e) => t.Assert(e.message.Contains("invalid map key type"))
 	}
 
 	// Error 6: unterminated block comment
-	match ParseProtoNamed("unterm.proto", "syntax = \"proto3\";\n/* never closed") {
+	match ParseProtoNamed("unterm.proto", #"syntax = "proto3";\#n/* never closed"#) {
 		.Ok(_) => t.Fail("expected error for unterminated block comment")
 		.Err(e) => {
 			t.Equal(e.line, 2)
@@ -848,7 +903,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 		}
 		"""
 	t.Assert(fs.WriteText(p1, helloSrc).Ok() != .None)
-	t.Assert(fs.WriteText(p2, "syntax = \"proto3\";\nmessage Broken { int32 a = ; }\n").Ok() != .None)
+	t.Assert(fs.WriteText(p2, #"syntax = "proto3";\#nmessage Broken { int32 a = ; }\#n"#).Ok() != .None)
 
 	// Determinism check
 	let gen1 = match GenerateFromProtoSourceDefault("hello.proto", helloSrc) {
@@ -866,12 +921,12 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 		}
 	}
 	t.Equal(gen1, gen2, "codegen output must be 100% deterministic")
-	t.Assert(gen1.Contains("pub const GREETER_SERVICE_NAME: String = \"demo.greeter.Greeter\""))
-	t.Assert(gen1.Contains("pub const GREETER_SAY_HELLO_PATH: String = \"/demo.greeter.Greeter/SayHello\""))
+	t.Assert(gen1.Contains(#"pub const GREETER_SERVICE_NAME: String = "demo.greeter.Greeter""#))
+	t.Assert(gen1.Contains(#"pub const GREETER_SAY_HELLO_PATH: String = "/demo.greeter.Greeter/SayHello""#))
 	t.Assert(gen1.Contains("pub fun GreeterServiceDescriptor() -> protobuf.ServiceMetadata"))
 
 	// RunInput succeeds and emits hello.pb.gen.lin
-	let inp1 = gen.GenInput{
+	let inp1 = gen.Input{
 		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
@@ -885,8 +940,8 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 
 	// Replacing input with another proto cleans up stale hello.pb.gen.lin
 	let p3 = protoDir + "/other.proto"
-	t.Assert(fs.WriteText(p3, "syntax = \"proto3\"; message Ping { int32 seq = 1; }\n").Ok() != .None)
-	let inp2 = gen.GenInput{
+	t.Assert(fs.WriteText(p3, #"syntax = "proto3"; message Ping { int32 seq = 1; }\#n"#).Ok() != .None)
+	let inp2 = gen.Input{
 		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
@@ -900,7 +955,7 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 	t.Assert(!fs.Exists(outDir + "/hello.pb.gen.lin"), "stale hello.pb.gen.lin must be cleaned up")
 
 	// Broken proto reports source-mapped diagnostic and exits 1
-	let inpBad = gen.GenInput{
+	let inpBad = gen.Input{
 		phase: .Pre
 		projectDir: tmp
 		outputDir: outDir
@@ -922,7 +977,9 @@ fun TestCodegenDeterminismRunInputAndStaleCleanup(t: ^testing.Test) {
 fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 	let linBin = FindLocalLinBinary()
 	let pbDir = FindLocalProtobufDir()
-	if linBin == "" || pbDir == "" { return }
+	if linBin == "" || pbDir == "" {
+		return
+	}
 
 	let protoSchema = """
 		syntax = "proto3";
@@ -1002,7 +1059,9 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 	let srcDir = projDir + "/src"
 	t.Assert(fs.EnsureDir(srcDir).Ok() != .None)
 
-	if tmp.StartsWith("/") || tmp.Contains(":") { return }
+	if tmp.StartsWith("/") || tmp.Contains(":") {
+		return
+	}
 	let relPbDir = RelPathFromDir(projDir, pbDir)
 	let tomlTemplate = """
 		[package]
@@ -1245,7 +1304,14 @@ fun TestEndToEndCodegenCompileAndRuntimeRoundTrip(t: ^testing.Test) {
 		output = ".lin/gen/pb"
 		"""
 	let preToml = preTomlTemplate.Replace("__PB_DIR__", relPrePbDir)
-	let preGenEntry = "import protobuf\n\npub fun Main() -> I64 {\n\tprotobuf.RunCli()\n}\n"
+	let preGenEntry = """
+		import protobuf
+
+		pub fun Main() -> I64 {
+			protobuf.RunCli()
+		}
+
+		"""
 	let preTest = """
 		@file:When(BuildTarget.IS_TEST)
 
@@ -1483,8 +1549,17 @@ fun TestWireAllPackedTypesRangeAndErrorFormatting(t: ^testing.Test) {
 @Test
 fun TestGenerateFilesCollisionAndProto2Codegen(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("a/common.proto", "syntax = \"proto2\";\nmessage Legacy {\n  required int32 id = 1;\n  optional string note = 2;\n  repeated int32 unpacked = 3;\n  repeated int32 packed = 4 [packed = true];\n}\n")
-	files.Set("b/common.proto", "syntax = \"proto3\";\nmessage Other { string type = 1; }\n")
+	files.Set("a/common.proto", """
+		syntax = "proto2";
+		message Legacy {
+		  required int32 id = 1;
+		  optional string note = 2;
+		  repeated int32 unpacked = 3;
+		  repeated int32 packed = 4 [packed = true];
+		}
+
+		""")
+	files.Set("b/common.proto", #"syntax = "proto3";\#nmessage Other { string type = 1; }\#n"#)
 
 	let genOut = GenerateFiles(files, CodegenOptions{ protobufImport: ""; emitBanner: false })
 	t.Equal(genOut.diagnostics.Len(), 0)
@@ -1496,10 +1571,13 @@ fun TestGenerateFilesCollisionAndProto2Codegen(t: ^testing.Test) {
 	t.Assert(legacyCode.Contains("pub note: ?String = .None"), "proto2 optional field should generate ?String")
 	t.Assert(legacyCode.Contains("w.WriteInt32Field(1 as I32, self.id)"), "proto2 required field must always encode")
 	t.Assert(legacyCode.Contains("for __el in self.unpacked {"), "proto2 repeated defaults to unpacked")
-	t.Assert(legacyCode.Contains("w.WritePackedInt32(4 as I32, self.packed)"), "proto2 [packed = true] must emit packed writer")
+	t.Assert(
+		legacyCode.Contains("w.WritePackedInt32(4 as I32, self.packed)"),
+		"proto2 [packed = true] must emit packed writer",
+	)
 
 	let otherCode = genOut.files.GetOr("common_1.pb.gen.lin", "")
-	t.Assert(otherCode.Contains("pub type_: String = \"\""), "Lin keyword 'type' must be escaped to 'type_'")
+	t.Assert(otherCode.Contains(#"pub type_: String = """#), "Lin keyword 'type' must be escaped to 'type_'")
 }
 
 @Test
@@ -1530,7 +1608,10 @@ fun TestP0GroupTagPackedDepthLengthErrorsAndSchemaOverflow(t: ^testing.Test) {
 	}
 	match gr2.ReadRawField(gTag2) {
 		.Ok(_) => t.Fail("ReadRawField must reject mismatched group end tag")
-		.Err(e) => t.Assert(e.Message().Contains("mismatched group end tag"), "ReadRawField group error: " + e.Message())
+		.Err(e) => t.Assert(
+			e.Message().Contains("mismatched group end tag"),
+			"ReadRawField group error: " + e.Message(),
+		)
 	}
 
 	// Matching group end tag skips cleanly.
@@ -1597,7 +1678,7 @@ fun TestP0GroupTagPackedDepthLengthErrorsAndSchemaOverflow(t: ^testing.Test) {
 	nestedW.WriteMessageField(2 as I32, innerW.Bytes())
 	let nestedBytes = nestedW.Bytes()
 	var nr = ProtoReader.FromRange(nestedBytes, 0, nestedBytes.Len(), 1)
-	let outerTag = match nr.ReadTag() {
+	let _outerTag = match nr.ReadTag() {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail(e.Message())
@@ -1645,14 +1726,20 @@ fun TestP0GroupTagPackedDepthLengthErrorsAndSchemaOverflow(t: ^testing.Test) {
 	}
 
 	// PB-4: negative length prefix -> InvalidLength; misaligned packed fixed32 -> InvalidLength.
-	let negLenBytes: List[U8] = [0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0x01 as U8]
+	let negLenBytes: List[U8] = [
+		0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8, 0xFF as U8,
+		0xFF as U8, 0xFF as U8, 0x01 as U8,
+	]
 	var nlR = ProtoReader.New(negLenBytes)
 	match nlR.ReadBytes() {
 		.Ok(_) => t.Fail("negative length prefix must fail")
-		.Err(e) => t.Assert(match e {
-			.InvalidLength(_) => true
-			_ => false
-		}, "expected InvalidLength, got " + e.Message())
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(_) => true
+				_ => false
+			},
+			"expected InvalidLength, got " + e.Message(),
+		)
 	}
 	var misW = ProtoWriter.New()
 	let misPayload: List[U8] = [1 as U8, 2 as U8, 3 as U8, 4 as U8, 5 as U8]
@@ -1660,10 +1747,13 @@ fun TestP0GroupTagPackedDepthLengthErrorsAndSchemaOverflow(t: ^testing.Test) {
 	var misR = ProtoReader.New(misW.Bytes())
 	match misR.ReadPackedFixed32() {
 		.Ok(_) => t.Fail("misaligned packed fixed32 must fail")
-		.Err(e) => t.Assert(match e {
-			.InvalidLength(_) => true
-			_ => false
-		}, "expected InvalidLength for misaligned packed fixed32, got " + e.Message())
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(_) => true
+				_ => false
+			},
+			"expected InvalidLength for misaligned packed fixed32, got " + e.Message(),
+		)
 	}
 	// SetMaxDepth(0) normalizes to DEFAULT_RECURSION_LIMIT instead of blocking first submessage.
 	var sdW = ProtoWriter.New()
@@ -1684,21 +1774,30 @@ fun TestP0GroupTagPackedDepthLengthErrorsAndSchemaOverflow(t: ^testing.Test) {
 	}
 
 	// PB-5: hex/octal literal overflow rejected.
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0xFFFFFFFFFFFFFFFFF; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0xFFFFFFFFFFFFFFFFF; }"#) {
 		.Ok(_) => t.Fail("hex overflow must fail")
 		.Err(e) => t.Assert(e.message.Contains("overflow"), "hex overflow error: " + e.message)
 	}
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 07777777777777777777777; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 07777777777777777777777; }"#) {
 		.Ok(_) => t.Fail("octal overflow must fail")
 		.Err(e) => t.Assert(e.message.Contains("overflow"), "octal overflow error: " + e.message)
 	}
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0x10; int32 y = 077; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0x10; int32 y = 077; }"#) {
 		.Ok(fd) => t.Equal(fd.messages[0].fields.Len(), 2)
 		.Err(e) => t.Fail("valid hex/octal should parse: " + e.message)
 	}
 
 	// PB-6: oneof option with dotted name.
-	let oneofSrc = "syntax = \"proto2\";\nmessage M {\n  oneof choice {\n    option foo.bar = 1;\n    string s = 1;\n  }\n}\n"
+	let oneofSrc = """
+		syntax = "proto2";
+		message M {
+		  oneof choice {
+		    option foo.bar = 1;
+		    string s = 1;
+		  }
+		}
+
+		"""
 	match ParseProto(oneofSrc) {
 		.Ok(fd) => {
 			t.Equal(fd.messages.Len(), 1)
@@ -1738,13 +1837,13 @@ fun TestP0Proto2DefaultCodegen(t: ^testing.Test) {
 	t.Assert(code.Contains("pub big: ?I64 = .Some(-9001)"), "int64 default")
 	t.Assert(code.Contains("pub u: ?U32 = .Some(7u32)"), "uint32 default")
 	t.Assert(code.Contains("pub ul: ?U64 = .Some(8u64)"), "uint64 default")
-	t.Assert(code.Contains("pub label: ?String = .Some(\"hi\\\"there\")"), "string default with quote")
+	t.Assert(code.Contains(#"pub label: ?String = .Some("hi\"there")"#), "string default with quote")
 	t.Assert(code.Contains("pub flag: ?Bool = .Some(true)"), "bool default")
 	t.Assert(code.Contains("pub ratio: ?F32 = .Some(1.5 as F32)"), "float default")
 	t.Assert(code.Contains("pub d: ?F64 = .Some(2.5)"), "double default")
 	t.Assert(code.Contains("pub raw: ?List[U8] = .Some([97 as U8, 98 as U8])"), "bytes default")
 	t.Assert(code.Contains("pub color: ?Color = .Some(.Green)"), "enum default variant")
-	t.Assert(code.Contains("pub emptyDef: ?String = .Some(\"\")"), "empty string default")
+	t.Assert(code.Contains(#"pub emptyDef: ?String = .Some("")"#), "empty string default")
 }
 
 @Test
@@ -1768,17 +1867,27 @@ fun TestP0CliDiagnosticsAndArgErrors(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \">=0.3.1\"\n"
+		""" + relPbDir + #"" }\#n"lin-community/bytes" = ">=0.3.1"\#n"#
 	t.Assert(fs.WriteText(proj + "/lin.toml", tomlSrc).Ok() != .None, "write lin.toml")
-	let mainSrc = "import protobuf\n\npub fun Main() -> I64 {\n\tprotobuf.RunCli()\n}\n"
+	let mainSrc = """
+		import protobuf
+
+		pub fun Main() -> I64 {
+			protobuf.RunCli()
+		}
+
+		"""
 	t.Assert(fs.WriteText(proj + "/src/main.lin", mainSrc).Ok() != .None, "write main.lin")
-	let protoA = "syntax = \"proto3\";\nmessage A { int32 id = 1; }\n"
-	let protoB = "syntax = \"proto3\";\nmessage B { string name = 1; }\n"
+	let protoA = #"syntax = "proto3";\#nmessage A { int32 id = 1; }\#n"#
+	let protoB = #"syntax = "proto3";\#nmessage B { string name = 1; }\#n"#
 	t.Assert(fs.WriteText(proj + "/proto/a.proto", protoA).Ok() != .None, "write a.proto")
 	t.Assert(fs.WriteText(proj + "/proto/b.proto", protoB).Ok() != .None, "write b.proto")
 
 	// PB-8: --out with multiple inputs must fail with diagnostics (non-zero exit).
-	let rcMulti = RunLin(linBin, ["run", proj, "--", "--out", proj + "/out.lin", proj + "/proto/a.proto", proj + "/proto/b.proto"])
+	let rcMulti = RunLin(linBin, [
+		"run", proj, "--", "--out", proj + "/out.lin", proj + "/proto/a.proto",
+		proj + "/proto/b.proto",
+	])
 	t.Equal(rcMulti, 1, "multiple inputs with --out must exit 1")
 	// Missing value for --out must fail.
 	let rcMissing = RunLin(linBin, ["run", proj, "--", "--out"])
@@ -1810,7 +1919,10 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	}
 	match badGroupR.SkipField(bgTag.wireType) {
 		.Ok(_) => t.Fail("SkipField after ReadTag must reject mismatched group end field number")
-		.Err(e) => t.Assert(e.Message().Contains("mismatched group end tag"), "SkipField group mismatch: " + e.Message())
+		.Err(e) => t.Assert(
+			e.Message().Contains("mismatched group end tag"),
+			"SkipField group mismatch: " + e.Message(),
+		)
 	}
 	var goodGroupW = ProtoWriter.New()
 	goodGroupW.WriteTag(14 as I32, .StartGroup)
@@ -1830,18 +1942,18 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	t.Assert(goodGroupR.IsEof(), "matching group must consume to EOF")
 
 	// PB-2: DecodeTag rejects reserved 19000..19999 field numbers as well as 0 / >MAX.
-	match DecodeTag(19000 as U64 << 3u64) {
+	match DecodeTag((19000 as U64) << 3u64) {
 		.Ok(_) => t.Fail("DecodeTag(19000) must reject reserved range")
 		.Err(e) => t.Assert(e.Message().Contains("19000..19999"), "DecodeTag reserved error: " + e.Message())
 	}
-	match DecodeTag(MAX_FIELD_NUMBER as U64 << 3u64) {
+	match DecodeTag((MAX_FIELD_NUMBER as U64) << 3u64) {
 		.Ok(tag) => {
 			t.Equal(tag.fieldNumber, MAX_FIELD_NUMBER)
 			t.Assert(tag.wireType == .Varint)
 		}
 		.Err(e) => t.Fail("DecodeTag(MAX_FIELD_NUMBER) failed: " + e.Message())
 	}
-	match DecodeTag(MAX_FIELD_NUMBER as U64 + 1u64 << 3u64) {
+	match DecodeTag((MAX_FIELD_NUMBER as U64 + 1u64) << 3u64) {
 		.Ok(_) => t.Fail("DecodeTag(MAX_FIELD_NUMBER+1) must fail")
 		.Err(e) => t.Assert(match e {
 			.InvalidFieldNumber(_) => true
@@ -1872,46 +1984,56 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 		}
 	}
 	t.Equal(clampVal as I64, 150)
-	var emptyR = ProtoReader.FromRange(clampBytes, 1, 0, 10)
+	let emptyR = ProtoReader.FromRange(clampBytes, 1, 0, 10)
 	t.Assert(emptyR.IsEof(), "end < start must clamp to empty range")
 
 	// Length prefix: huge positive length (fits I63) > remaining -> InvalidLength;
 	// length with top bit set -> InvalidLength as well.
-	let hugePosLen: List[U8] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8]
+	let hugePosLen: List[U8] = [
+		0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8,
+	]
 	var hugeLenR = ProtoReader.New(hugePosLen)
 	match hugeLenR.ReadBytes() {
 		.Ok(_) => t.Fail("huge positive length must fail")
-		.Err(e) => t.Assert(match e {
-			.InvalidLength(_) => true
-			_ => false
-		}, "expected InvalidLength on length > remaining, got " + e.Message())
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(_) => true
+				_ => false
+			},
+			"expected InvalidLength on length > remaining, got " + e.Message(),
+		)
 	}
-	let signBitLen: List[U8] = [0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x01u8]
+	let signBitLen: List[U8] = [
+		0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x01u8,
+	]
 	var signLenR = ProtoReader.New(signBitLen)
 	match signLenR.ReadBytes() {
 		.Ok(_) => t.Fail("sign-bit length must fail")
-		.Err(e) => t.Assert(match e {
-			.InvalidLength(_) => true
-			_ => false
-		}, "expected InvalidLength, got " + e.Message())
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(_) => true
+				_ => false
+			},
+			"expected InvalidLength, got " + e.Message(),
+		)
 	}
 
 	// PB-5 / lexer: 0x8000000000000001 and octal 2^63+1 overflow; negative min/max boundaries.
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0x8000000000000001; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0x8000000000000001; }"#) {
 		.Ok(_) => t.Fail("hex 2^63+1 must overflow")
 		.Err(e) => t.Assert(e.message.Contains("overflow"), "hex overflow error: " + e.message)
 	}
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 01000000000000000000001; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 01000000000000000000001; }"#) {
 		.Ok(_) => t.Fail("octal 2^63+1 must overflow")
 		.Err(e) => t.Assert(e.message.Contains("overflow"), "octal overflow error: " + e.message)
 	}
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0x1fffffff; int32 y = 03777777776; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0x1fffffff; int32 y = 03777777776; }"#) {
 		.Ok(fd) => t.Equal(fd.messages[0].fields.Len(), 2)
 		.Err(e) => t.Fail("valid 32-bit hex/octal defaults failed: " + e.message)
 	}
 
 	// PB-6: oneof normal, dotted, and parenthesized custom options.
-	let oneofOptSrc = "syntax = \"proto2\"; message M { oneof choice { option deprecated = true; option foo.bar = 1; option (custom.ext).tag = \"x\"; string s = 1; } }"
+	let oneofOptSrc = #"syntax = "proto2"; message M { oneof choice { option deprecated = true; option foo.bar = 1; option (custom.ext).tag = "x"; string s = 1; } }"#
 	match ParseProto(oneofOptSrc) {
 		.Ok(fd) => {
 			t.Equal(fd.messages[0].oneofs[0].options.Len(), 3)
@@ -1923,7 +2045,7 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	}
 
 	// PB-OPT-5: `1.`, `+inf`, `-inf`, `nan`, exponent, and known `\?` escapes parse.
-	let defaultsSrc = "syntax = \"proto2\"; message D { optional float r = 1 [default = 1.]; optional float pi = 2 [default = +inf]; optional double ni = 3 [default = -inf]; optional double n = 4 [default = nan]; optional double e = 5 [default = 1.e3]; optional string q = 6 [default = \"a\\?b\"]; }"
+	let defaultsSrc = #"syntax = "proto2"; message D { optional float r = 1 [default = 1.]; optional float pi = 2 [default = +inf]; optional double ni = 3 [default = -inf]; optional double n = 4 [default = nan]; optional double e = 5 [default = 1.e3]; optional string q = 6 [default = "a\?b"]; }"#
 	match ParseProto(defaultsSrc) {
 		.Ok(fd) => {
 			let fields = fd.messages[0].fields
@@ -1936,13 +2058,13 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 		}
 		.Err(e) => t.Fail("proto2 numeric/escape defaults failed: " + e.message)
 	}
-	match ParseProto("syntax = \"proto2\"; message M { optional string s = 1 [default = \"\\q\"]; }") {
+	match ParseProto(#"syntax = "proto2"; message M { optional string s = 1 [default = "\q"]; }"#) {
 		.Ok(_) => t.Fail("unknown string escape must fail")
 		.Err(e) => t.Assert(e.message.Contains("invalid escape sequence"), "unknown escape error: " + e.message)
 	}
 
 	// PB-OPT-4: extension ranges are preserved in MessageDescriptor.
-	let extSrc = "syntax = \"proto2\"; message M { extensions 100 to 199, 1000 to max; }"
+	let extSrc = #"syntax = "proto2"; message M { extensions 100 to 199, 1000 to max; }"#
 	match ParseProto(extSrc) {
 		.Ok(fd) => {
 			let ranges = fd.messages[0].extensionRanges
@@ -1954,16 +2076,19 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 		}
 		.Err(e) => t.Fail("extension ranges parse failed: " + e.message)
 	}
-	match ParseProto("syntax = \"proto2\"; message M { extensions 200 to 100; }") {
+	match ParseProto(#"syntax = "proto2"; message M { extensions 200 to 100; }"#) {
 		.Ok(_) => t.Fail("reversed extension range must fail")
 		.Err(e) => t.Assert(e.message.Contains("extension range end must be >= start"), "ext range error: " + e.message)
 	}
 
 	// PB-OPT-1/4: generated map encoder reuses one ProtoWriter with Reset; scalar table covers all types.
-	let mapGenSrc = "syntax = \"proto3\"; message MapMsg { map<string, int32> kv = 1; }"
+	let mapGenSrc = #"syntax = "proto3"; message MapMsg { map<string, int32> kv = 1; }"#
 	match GenerateFromProtoSourceDefault("map.proto", mapGenSrc) {
 		.Ok(code) => {
-			t.Assert(code.Contains("var __ew = protobuf.ProtoWriter.New()"), "map writer should be allocated outside loops")
+			t.Assert(
+				code.Contains("var __ew = protobuf.ProtoWriter.New()"),
+				"map writer should be allocated outside loops",
+			)
 			t.Assert(code.Contains("__ew.Reset()"), "map writer should be reset per entry")
 			t.Assert(code.Contains("w.WriteMessageField(1 as I32, __ew.Bytes())"), "map entry should use shared writer")
 		}
@@ -1971,21 +2096,27 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	}
 
 	// PB-OPT-3: unresolved external/imported field types are explicit diagnostics, not broken generated code.
-	match GenerateFromProtoSourceDefault("imp.proto", "syntax = \"proto3\"; import \"other.proto\"; message M { Other o = 1; }") {
+	match GenerateFromProtoSourceDefault("imp.proto", #"syntax = "proto3"; import "other.proto"; message M { Other o = 1; }"#) {
 		.Ok(_) => t.Fail("unresolved external type must fail codegen")
 		.Err(e) => t.Assert(e.message.Contains("unresolved type 'Other'"), "unresolved type error: " + e.message)
 	}
-	match GenerateFromProtoSourceDefault("imp_map.proto", "syntax = \"proto3\"; import \"other.proto\"; message M { map<string, Missing> m = 1; }") {
+	match GenerateFromProtoSourceDefault(
+		"imp_map.proto",
+		#"syntax = "proto3"; import "other.proto"; message M { map<string, Missing> m = 1; }"#,
+	) {
 		.Ok(_) => t.Fail("unresolved map value type must fail codegen")
 		.Err(e) => t.Assert(e.message.Contains("unresolved type 'Missing'"), "unresolved map type error: " + e.message)
 	}
-	match GenerateFromProtoSourceDefault("ok.proto", "syntax = \"proto3\"; package demo; message A { int32 id = 1; } message B { .demo.A a = 1; demo.A b = 2; }") {
+	match GenerateFromProtoSourceDefault(
+		"ok.proto",
+		#"syntax = "proto3"; package demo; message A { int32 id = 1; } message B { .demo.A a = 1; demo.A b = 2; }"#,
+	) {
 		.Ok(_) => {}
 		.Err(e) => t.Fail("package-qualified local types should resolve: " + e.Format())
 	}
 
 	// PB-OPT-3 direct GenerateFile/TryGenerateFile: unresolved types produce explicit diagnostics.
-	let badFd = match ParseProto("syntax = \"proto3\"; import \"other.proto\"; message M { Other o = 1; }") {
+	let badFd = match ParseProto(#"syntax = "proto3"; import "other.proto"; message M { Other o = 1; }"#) {
 		.Ok(fd) => fd
 		.Err(e) => {
 			t.Fail("ParseProto failed: " + e.Format())
@@ -1999,7 +2130,7 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 			t.Assert(e.message.Contains("message 'M'"), "TryGenerateFile should name owner message: " + e.message)
 		}
 	}
-	let badMapFd = match ParseProto("syntax = \"proto3\"; message M { map<string, Missing> m = 1; }") {
+	let badMapFd = match ParseProto(#"syntax = "proto3"; message M { map<string, Missing> m = 1; }"#) {
 		.Ok(fd) => fd
 		.Err(e) => {
 			t.Fail("ParseProto failed: " + e.Format())
@@ -2008,9 +2139,12 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	}
 	match TryGenerateFile(badMapFd, CodegenOptions{ protobufImport: ""; emitBanner: false }) {
 		.Ok(_) => t.Fail("TryGenerateFile must reject unresolved map value type")
-		.Err(e) => t.Assert(e.message.Contains("unresolved type 'Missing'"), "TryGenerateFile map diagnostic: " + e.message)
+		.Err(e) => t.Assert(
+			e.message.Contains("unresolved type 'Missing'"),
+			"TryGenerateFile map diagnostic: " + e.message,
+		)
 	}
-	let goodFd = match ParseProto("syntax = \"proto3\"; message A { int32 id = 1; } message B { A a = 1; }") {
+	let goodFd = match ParseProto(#"syntax = "proto3"; message A { int32 id = 1; } message B { A a = 1; }"#) {
 		.Ok(fd) => fd
 		.Err(e) => {
 			t.Fail("ParseProto failed: " + e.Format())
@@ -2031,15 +2165,27 @@ fun TestProtoEdgeCasesOptFixesAndUnresolvedTypes(t: ^testing.Test) {
 	t.Equal(copied.Len(), 3)
 
 	// PB-OPT-5: UTF-8 validation rejects overlong/truncated/5-byte/surrogate/out-of-range sequences.
-	let badUtf8Cases: List[List[U8]] = [[0x02u8, 0xC0u8, 0x80u8], [0x03u8, 0xE0u8, 0x80u8, 0x80u8], [0x04u8, 0xF0u8, 0x80u8, 0x80u8, 0x80u8], [0x03u8, 0xF0u8, 0x90u8, 0x80u8], [0x04u8, 0xF8u8, 0x88u8, 0x80u8, 0x80u8, 0x80u8], [0x04u8, 0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0x03u8, 0xEDu8, 0xA0u8, 0x80u8], [0x02u8, 0xC2u8, 0x41u8]]
+	let badUtf8Cases: List[List[U8]] = [
+		[0x02u8, 0xC0u8, 0x80u8],
+		[0x03u8, 0xE0u8, 0x80u8, 0x80u8],
+		[0x04u8, 0xF0u8, 0x80u8, 0x80u8, 0x80u8],
+		[0x03u8, 0xF0u8, 0x90u8, 0x80u8],
+		[0x04u8, 0xF8u8, 0x88u8, 0x80u8, 0x80u8, 0x80u8],
+		[0x04u8, 0xF4u8, 0x90u8, 0x80u8, 0x80u8],
+		[0x03u8, 0xEDu8, 0xA0u8, 0x80u8],
+		[0x02u8, 0xC2u8, 0x41u8],
+	]
 	for bytes in badUtf8Cases {
 		var ur = ProtoReader.New(bytes)
 		match ur.ReadString() {
 			.Ok(_) => t.Fail("malformed UTF-8 must be rejected: " + HexBytes(bytes))
-			.Err(e) => t.Assert(match e {
-				.InvalidUtf8 => true
-				_ => false
-			}, "expected InvalidUtf8, got " + e.Message())
+			.Err(e) => t.Assert(
+				match e {
+					.InvalidUtf8 => true
+					_ => false
+				},
+				"expected InvalidUtf8, got " + e.Message(),
+			)
 		}
 	}
 	// Valid 4-byte UTF-8 emoji U+1F600 (F0 9F 98 80) and 3-byte U+20AC (E2 82 AC).
@@ -2095,7 +2241,9 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 	let proj = tmp + "/pb_defaults_app"
 	let srcDir = proj + "/src"
 	t.Assert(fs.EnsureDir(srcDir).Ok() != .None)
-	if tmp.StartsWith("/") || tmp.Contains(":") { return }
+	if tmp.StartsWith("/") || tmp.Contains(":") {
+		return
+	}
 	let relPbDir = RelPathFromDir(proj, pbDir)
 	let tomlSrc = """
 		[package]
@@ -2105,7 +2253,7 @@ fun TestProto2DefaultsCompileAndRuntime(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \">=0.3.1\"\n"
+		""" + relPbDir + #"" }\#n"lin-community/bytes" = ">=0.3.1"\#n"#
 	let testSrc = """
 		@file:When(BuildTarget.IS_TEST)
 
@@ -2202,7 +2350,10 @@ fun TestSharedBytesWrappersUtf8ZigZagHexEdges(t: ^testing.Test) {
 	// ZigZag 32/64 wrappers preserve full signed-range roundtrips and boundary vectors.
 	let i32Max = 2147483647 as I32
 	let i32Min = (-2147483647 - 1) as I32
-	let i32Vals: List[I32] = [0 as I32, -1 as I32, 1 as I32, -2 as I32, 2 as I32, i32Max, i32Min, 32767 as I32, -32768 as I32]
+	let i32Vals: List[I32] = [
+		0 as I32, -1 as I32, 1 as I32, -2 as I32, 2 as I32, i32Max, i32Min, 32767 as I32,
+		-32768 as I32,
+	]
 	for v in i32Vals {
 		let enc = ZigZagEncode32(v)
 		t.Assert(ZigZagDecode32(enc) == v, "i32 ZigZag roundtrip")
@@ -2223,7 +2374,10 @@ fun TestSharedBytesWrappersUtf8ZigZagHexEdges(t: ^testing.Test) {
 	t.Assert(ZigZagEncode64(ZigZagDecode64(0xFFFFFFFFFFFFFFFFu64)) == 0xFFFFFFFFFFFFFFFFu64)
 
 	// UTF-8 range validation: valid boundaries (NUL, 2/3/4-byte edges), checked bounds.
-	let validAll: List[U8] = [0x00u8, 0x41u8, 0x7Fu8, 0xC2u8, 0x80u8, 0xDFu8, 0xBFu8, 0xE0u8, 0xA0u8, 0x80u8, 0xEDu8, 0x9Fu8, 0xBFu8, 0xF0u8, 0x90u8, 0x80u8, 0x80u8, 0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8]
+	let validAll: List[U8] = [
+		0x00u8, 0x41u8, 0x7Fu8, 0xC2u8, 0x80u8, 0xDFu8, 0xBFu8, 0xE0u8, 0xA0u8, 0x80u8, 0xEDu8,
+		0x9Fu8, 0xBFu8, 0xF0u8, 0x90u8, 0x80u8, 0x80u8, 0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8,
+	]
 	t.Assert(IsValidUtf8Range(validAll, 0, validAll.Len()), "valid UTF-8 boundary sequence")
 	t.Assert(IsValidUtf8Range(validAll, 0, 0), "empty range at start valid")
 	t.Assert(IsValidUtf8Range(validAll, validAll.Len(), validAll.Len()), "empty range at end valid")
@@ -2237,13 +2391,19 @@ fun TestSharedBytesWrappersUtf8ZigZagHexEdges(t: ^testing.Test) {
 	t.Assert(!IsValidUtf8Range(tiny, 0, 2), "truncated 2-byte range rejected")
 	t.Assert(!IsValidUtf8Range(tiny, 1, 2), "split 2-byte sequence rejected")
 
-	let invalidSeqs: List[List[U8]] = [[0xC0u8, 0x80u8], [0xC1u8, 0xBFu8], [0xE0u8, 0x80u8, 0x80u8], [0xE0u8, 0x9Fu8, 0xBFu8], [0xEDu8, 0xA0u8, 0x80u8], [0xF0u8, 0x80u8, 0x80u8, 0x80u8], [0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8], [0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0xF5u8, 0x80u8, 0x80u8, 0x80u8], [0x80u8], [0xC2u8], [0xC2u8, 0x41u8], [0xE2u8, 0x82u8], [0xF0u8, 0x9Fu8, 0x98u8]]
+	let invalidSeqs: List[List[U8]] = [
+		[0xC0u8, 0x80u8], [0xC1u8, 0xBFu8], [0xE0u8, 0x80u8, 0x80u8], [0xE0u8, 0x9Fu8, 0xBFu8],
+		[0xEDu8, 0xA0u8, 0x80u8], [0xF0u8, 0x80u8, 0x80u8, 0x80u8],
+		[0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8], [0xF4u8, 0x90u8, 0x80u8, 0x80u8],
+		[0xF5u8, 0x80u8, 0x80u8, 0x80u8], [0x80u8], [0xC2u8], [0xC2u8, 0x41u8], [0xE2u8, 0x82u8],
+		[0xF0u8, 0x9Fu8, 0x98u8],
+	]
 	for seq in invalidSeqs {
 		t.Assert(!IsValidUtf8Range(seq, 0, seq.Len()), "invalid UTF-8 sequence accepted: " + HexBytes(seq))
 	}
 
 	// Hex escapes in proto string defaults: upper/lower digits, one-digit escape, uppercase X.
-	let hexEscSrc = "syntax = \"proto2\"; message H { optional string a = 1 [default = \"\\x41\"]; optional string b = 2 [default = \"\\x4a\"]; optional string c = 3 [default = \"\\x4A\"]; optional string d = 4 [default = \"\\x9\"]; optional string e = 5 [default = \"\\x30\\x7e\"]; optional string f = 6 [default = \"\\X42\"]; }"
+	let hexEscSrc = #"syntax = "proto2"; message H { optional string a = 1 [default = "\x41"]; optional string b = 2 [default = "\x4a"]; optional string c = 3 [default = "\x4A"]; optional string d = 4 [default = "\x9"]; optional string e = 5 [default = "\x30\x7e"]; optional string f = 6 [default = "\X42"]; }"#
 	match ParseProto(hexEscSrc) {
 		.Ok(fd) => {
 			let fields = fd.messages[0].fields
@@ -2257,28 +2417,28 @@ fun TestSharedBytesWrappersUtf8ZigZagHexEdges(t: ^testing.Test) {
 		}
 		.Err(e) => t.Fail("valid hex escapes failed: " + e.message)
 	}
-	match ParseProto("syntax = \"proto2\"; message M { optional string s = 1 [default = \"\\xG1\"]; }") {
+	match ParseProto(#"syntax = "proto2"; message M { optional string s = 1 [default = "\xG1"]; }"#) {
 		.Ok(_) => t.Fail("invalid hex escape must fail")
 		.Err(e) => t.Assert(e.message.Contains("invalid hex escape"), "invalid hex escape error: " + e.message)
 	}
 
 	// Hex integer literals: mixed-case digits, uppercase 0X prefix, negative enum hex value.
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0xAbCd; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0xAbCd; }"#) {
 		.Ok(fd) => t.Equal(fd.messages[0].fields[0].number as I64, 43981)
 		.Err(e) => t.Fail("mixed-case hex field number failed: " + e.message)
 	}
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0X0001; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0X0001; }"#) {
 		.Ok(fd) => t.Equal(fd.messages[0].fields[0].number as I64, 1)
 		.Err(e) => t.Fail("uppercase 0X field number failed: " + e.message)
 	}
-	match ParseProto("syntax = \"proto2\"; enum E { ZERO = 0; NEG = -0x10; POS = 0X1f; }") {
+	match ParseProto(#"syntax = "proto2"; enum E { ZERO = 0; NEG = -0x10; POS = 0X1f; }"#) {
 		.Ok(fd) => {
 			t.Equal(fd.enums[0].values[1].number as I64, -16)
 			t.Equal(fd.enums[0].values[2].number as I64, 31)
 		}
 		.Err(e) => t.Fail("hex enum values failed: " + e.message)
 	}
-	match ParseProto("syntax = \"proto3\"; message M { int32 x = 0xG; }") {
+	match ParseProto(#"syntax = "proto3"; message M { int32 x = 0xG; }"#) {
 		.Ok(_) => t.Fail("invalid hex literal must fail")
 		.Err(e) => t.Assert(e.message.Contains("hexadecimal"), "invalid hex literal error: " + e.message)
 	}
@@ -2374,7 +2534,7 @@ fun TestWriterBufferBatchPathsResetAndIndependence(t: ^testing.Test) {
 	t.Equal(wireLen, wire.Len())
 
 	// Bytes() returns an independent copy, and Reset clears while keeping capacity reusable.
-	var copyCheck = w.Bytes()
+	let copyCheck = w.Bytes()
 	copyCheck.Push(0xAAu8)
 	t.Equal(w.Len(), wireLen)
 	w.Reset()
@@ -2454,7 +2614,13 @@ fun TestWriterBufferBatchPathsResetAndIndependence(t: ^testing.Test) {
 	var fw = ProtoWriter.New()
 	fw.WriteFixed32(0x11223344u32)
 	fw.WriteFixed64(0x0102030405060708u64)
-	t.Assert(BytesEq(fw.Bytes(), [0x44u8, 0x33u8, 0x22u8, 0x11u8, 0x08u8, 0x07u8, 0x06u8, 0x05u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8]), "little-endian fixed encoding")
+	t.Assert(
+		BytesEq(fw.Bytes(), [
+			0x44u8, 0x33u8, 0x22u8, 0x11u8, 0x08u8, 0x07u8, 0x06u8, 0x05u8, 0x04u8, 0x03u8, 0x02u8,
+			0x01u8,
+		]),
+		"little-endian fixed encoding",
+	)
 }
 
 @Test
@@ -2521,15 +2687,18 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 	}
 	match gr.SkipField(gtag.wireType) {
 		.Ok(_) => t.Fail("deep group nesting must be rejected")
-		.Err(e) => t.Assert(match e {
-			.RecursionLimitExceeded => true
-			_ => false
-		}, "expected RecursionLimitExceeded for deep groups, got " + e.Message())
+		.Err(e) => t.Assert(
+			match e {
+				.RecursionLimitExceeded => true
+				_ => false
+			},
+			"expected RecursionLimitExceeded for deep groups, got " + e.Message(),
+		)
 	}
 
 	// Deeply nested .proto messages are rejected by the parser before recursive descent overflows.
 	let sb = StringBuilder.New()
-	sb.Append("syntax = \"proto3\";")
+	sb.Append(#"syntax = "proto3";"#)
 	let schemaDepth = 150
 	var mi = 0
 	for mi < schemaDepth {
@@ -2548,7 +2717,7 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 
 	// Moderately nested schemas below the limit still parse normally.
 	let okSb = StringBuilder.New()
-	okSb.Append("syntax = \"proto3\";")
+	okSb.Append(#"syntax = "proto3";"#)
 	var oi = 0
 	for oi < 12 {
 		okSb.Append("message N" + (oi as I64).ToString() + " {")
@@ -2572,9 +2741,49 @@ fun TestDeepNestingLimitsWireAndSchema(t: ^testing.Test) {
 @Test
 fun TestMultiFileImportCodegenCrossPackageNestedTypes(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("./proto/common/types.proto", "syntax = \"proto3\";\npackage acme.common;\nenum Status {\n  STATUS_UNSPECIFIED = 0;\n  STATUS_OK = 1;\n}\nmessage Envelope {\n  enum Kind {\n    KIND_UNSPECIFIED = 0;\n    KIND_REQUEST = 1;\n  }\n  message Header {\n    string key = 1;\n    int32 version = 2;\n  }\n  Header header = 1;\n  Kind kind = 2;\n  Status status = 3;\n}\n")
-	files.Set("proto/order/order.proto", "syntax = \"proto3\";\npackage acme.order;\nimport \"../common/types.proto\";\nmessage Request {\n  .acme.common.Envelope.Header header = 1;\n  acme.common.Envelope.Kind kind = 2;\n  acme.common.Status status = 3;\n}\n")
-	files.Set("proto/app/app.proto", "syntax = \"proto3\";\npackage acme.app;\nimport \"../order/order.proto\";\nmessage AppEnvelope {\n  acme.order.Request request = 1;\n  acme.common.Envelope.Header forwarded = 2;\n}\n")
+	files.Set("./proto/common/types.proto", """
+		syntax = "proto3";
+		package acme.common;
+		enum Status {
+		  STATUS_UNSPECIFIED = 0;
+		  STATUS_OK = 1;
+		}
+		message Envelope {
+		  enum Kind {
+		    KIND_UNSPECIFIED = 0;
+		    KIND_REQUEST = 1;
+		  }
+		  message Header {
+		    string key = 1;
+		    int32 version = 2;
+		  }
+		  Header header = 1;
+		  Kind kind = 2;
+		  Status status = 3;
+		}
+
+		""")
+	files.Set("proto/order/order.proto", """
+		syntax = "proto3";
+		package acme.order;
+		import "../common/types.proto";
+		message Request {
+		  .acme.common.Envelope.Header header = 1;
+		  acme.common.Envelope.Kind kind = 2;
+		  acme.common.Status status = 3;
+		}
+
+		""")
+	files.Set("proto/app/app.proto", """
+		syntax = "proto3";
+		package acme.app;
+		import "../order/order.proto";
+		message AppEnvelope {
+		  acme.order.Request request = 1;
+		  acme.common.Envelope.Header forwarded = 2;
+		}
+
+		""")
 
 	let code = match GenerateFromFiles(files, "./proto/app/app.proto") {
 		.Ok(c) => c
@@ -2590,8 +2799,14 @@ fun TestMultiFileImportCodegenCrossPackageNestedTypes(t: ^testing.Test) {
 	t.Assert(code.Contains("pub enum Envelope_Kind"), "missing nested cross-package enum declaration")
 	t.Assert(code.Contains("pub struct Request"), "missing order message declaration")
 	t.Assert(code.Contains("pub struct AppEnvelope"), "missing app message declaration")
-	t.Assert(IndexOfOrFail(t, code, "pub struct Envelope") < IndexOfOrFail(t, code, "pub struct Request"), "dependency declarations must precede importer")
-	t.Assert(IndexOfOrFail(t, code, "pub struct Request") < IndexOfOrFail(t, code, "pub struct AppEnvelope"), "entry declarations must be last")
+	t.Assert(
+		IndexOfOrFail(t, code, "pub struct Envelope") < IndexOfOrFail(t, code, "pub struct Request"),
+		"dependency declarations must precede importer",
+	)
+	t.Assert(
+		IndexOfOrFail(t, code, "pub struct Request") < IndexOfOrFail(t, code, "pub struct AppEnvelope"),
+		"entry declarations must be last",
+	)
 	// Qualified and leading-dot cross-package references resolve to existing Lin type names.
 	t.Assert(code.Contains("pub header: ?Envelope_Header = .None"), "qualified nested message field type")
 	t.Assert(code.Contains("pub kind: Envelope_Kind = .KindUnspecified"), "qualified nested enum field type")
@@ -2613,13 +2828,28 @@ fun TestMultiFileImportCodegenCrossPackageNestedTypes(t: ^testing.Test) {
 @Test
 fun TestMultiFileImportCycleReturnsError(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("a.proto", "syntax = \"proto3\";\npackage a;\nimport \"b.proto\";\nmessage A { int32 id = 1; }\n")
-	files.Set("b.proto", "syntax = \"proto3\";\npackage b;\nimport \"a.proto\";\nmessage B { int32 id = 1; }\n")
+	files.Set("a.proto", """
+		syntax = "proto3";
+		package a;
+		import "b.proto";
+		message A { int32 id = 1; }
+
+		""")
+	files.Set("b.proto", """
+		syntax = "proto3";
+		package b;
+		import "a.proto";
+		message B { int32 id = 1; }
+
+		""")
 	match GenerateFromFiles(files, "a.proto") {
 		.Ok(_) => t.Fail("import cycle must return an error")
 		.Err(e) => {
 			t.Assert(e.message.Contains("import cycle"), "cycle error should mention import cycle: " + e.message)
-			t.Assert(e.message.Contains("a.proto") && e.message.Contains("b.proto"), "cycle chain should name both files: " + e.message)
+			t.Assert(
+				e.message.Contains("a.proto") && e.message.Contains("b.proto"),
+				"cycle chain should name both files: " + e.message,
+			)
 			t.Equal(e.file, "b.proto")
 			t.Equal(e.line, 3)
 		}
@@ -2627,7 +2857,12 @@ fun TestMultiFileImportCycleReturnsError(t: ^testing.Test) {
 
 	// Self-import is also a cycle rather than stack overflow.
 	let selfFiles: Map[String, String] = [:]
-	selfFiles.Set("self.proto", "syntax = \"proto3\";\nimport \"self.proto\";\nmessage SelfRef { int32 id = 1; }\n")
+	selfFiles.Set("self.proto", """
+		syntax = "proto3";
+		import "self.proto";
+		message SelfRef { int32 id = 1; }
+
+		""")
 	match GenerateFromFiles(selfFiles, "self.proto") {
 		.Ok(_) => t.Fail("self import must be rejected as a cycle")
 		.Err(e) => t.Assert(e.message.Contains("import cycle"), "self import cycle error: " + e.message)
@@ -2637,7 +2872,12 @@ fun TestMultiFileImportCycleReturnsError(t: ^testing.Test) {
 @Test
 fun TestMultiFileMissingImportAndEntryErrors(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("app.proto", "syntax = \"proto3\";\nimport \"missing/types.proto\";\nmessage App { int32 id = 1; }\n")
+	files.Set("app.proto", """
+		syntax = "proto3";
+		import "missing/types.proto";
+		message App { int32 id = 1; }
+
+		""")
 	match GenerateFromFiles(files, "app.proto") {
 		.Ok(_) => t.Fail("missing import must return an error")
 		.Err(e) => {
@@ -2660,8 +2900,13 @@ fun TestMultiFileMissingImportAndEntryErrors(t: ^testing.Test) {
 
 	// Types from files that are not imported are not visible.
 	let unimported: Map[String, String] = [:]
-	unimported.Set("app.proto", "syntax = \"proto3\";\nmessage App { Other o = 1; }\n")
-	unimported.Set("other.proto", "syntax = \"proto3\";\npackage other;\nmessage Other { int32 id = 1; }\n")
+	unimported.Set("app.proto", #"syntax = "proto3";\#nmessage App { Other o = 1; }\#n"#)
+	unimported.Set("other.proto", """
+		syntax = "proto3";
+		package other;
+		message Other { int32 id = 1; }
+
+		""")
 	match GenerateFromFiles(unimported, "app.proto") {
 		.Ok(_) => t.Fail("unimported type must not resolve")
 		.Err(e) => {
@@ -2674,7 +2919,21 @@ fun TestMultiFileMissingImportAndEntryErrors(t: ^testing.Test) {
 @Test
 fun TestMultiFileWellKnownTypesAutoProvidedAndToggle(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("app.proto", "syntax = \"proto3\";\npackage demo;\nimport \"google/protobuf/timestamp.proto\";\nimport \"google/protobuf/duration.proto\";\nimport \"google/protobuf/empty.proto\";\nimport \"google/protobuf/any.proto\";\nmessage Event {\n  google.protobuf.Timestamp ts = 1;\n  .google.protobuf.Duration ttl = 2;\n  google.protobuf.Empty details = 3;\n  google.protobuf.Any payload = 4;\n}\n")
+	files.Set("app.proto", """
+		syntax = "proto3";
+		package demo;
+		import "google/protobuf/timestamp.proto";
+		import "google/protobuf/duration.proto";
+		import "google/protobuf/empty.proto";
+		import "google/protobuf/any.proto";
+		message Event {
+		  google.protobuf.Timestamp ts = 1;
+		  .google.protobuf.Duration ttl = 2;
+		  google.protobuf.Empty details = 3;
+		  google.protobuf.Any payload = 4;
+		}
+
+		""")
 	let code = match GenerateFromFiles(files, "app.proto") {
 		.Ok(c) => c
 		.Err(e) => {
@@ -2688,7 +2947,7 @@ fun TestMultiFileWellKnownTypesAutoProvidedAndToggle(t: ^testing.Test) {
 	t.Assert(code.Contains("pub struct Any"), "built-in Any declaration")
 	t.Assert(code.Contains("pub seconds: I64 = 0"), "Timestamp.seconds field")
 	t.Assert(code.Contains("pub nanos: I32 = 0 as I32"), "Timestamp.nanos field")
-	t.Assert(code.Contains("pub typeUrl: String = \"\""), "Any.type_url field")
+	t.Assert(code.Contains(#"pub typeUrl: String = """#), "Any.type_url field")
 	t.Assert(code.Contains("pub value: List[U8] = []"), "Any.value field")
 	t.Assert(code.Contains("pub ts: ?Timestamp = .None"), "Timestamp field type")
 	t.Assert(code.Contains("pub ttl: ?Duration = .None"), "Duration field type")
@@ -2699,18 +2958,35 @@ fun TestMultiFileWellKnownTypesAutoProvidedAndToggle(t: ^testing.Test) {
 	match GenerateFromFilesWithOptions(files, "app.proto", CodegenOptions{ includeWellKnownTypes: false }) {
 		.Ok(_) => t.Fail("disabled WKT auto-provide must fail on missing import")
 		.Err(e) => {
-			t.Assert(e.message.Contains("google/protobuf/timestamp.proto"), "disabled WKT missing import path: " + e.message)
+			t.Assert(
+				e.message.Contains("google/protobuf/timestamp.proto"),
+				"disabled WKT missing import path: " + e.message,
+			)
 			t.Assert(e.message.Contains("not found"), "disabled WKT missing import reason: " + e.message)
 		}
 	}
 
 	// User-supplied WKT source overrides the built-in minimal definition.
 	let overrideFiles: Map[String, String] = [:]
-	overrideFiles.Set("app.proto", "syntax = \"proto3\";\nimport \"google/protobuf/timestamp.proto\";\nmessage UsesTs { google.protobuf.Timestamp ts = 1; }\n")
-	overrideFiles.Set("google/protobuf/timestamp.proto", "syntax = \"proto3\";\npackage google.protobuf;\nmessage Timestamp {\n  int64 seconds = 1;\n  int32 nanos = 2;\n  string timezone = 3;\n}\n")
+	overrideFiles.Set("app.proto", """
+		syntax = "proto3";
+		import "google/protobuf/timestamp.proto";
+		message UsesTs { google.protobuf.Timestamp ts = 1; }
+
+		""")
+	overrideFiles.Set("google/protobuf/timestamp.proto", """
+		syntax = "proto3";
+		package google.protobuf;
+		message Timestamp {
+		  int64 seconds = 1;
+		  int32 nanos = 2;
+		  string timezone = 3;
+		}
+
+		""")
 	match GenerateFromFiles(overrideFiles, "app.proto") {
 		.Ok(c) => {
-			t.Assert(c.Contains("pub timezone: String = \"\""), "user supplied WKT must override built-in")
+			t.Assert(c.Contains(#"pub timezone: String = """#), "user supplied WKT must override built-in")
 			t.Assert(c.Contains("pub ts: ?Timestamp = .None"), "override WKT field type")
 		}
 		.Err(e) => t.Fail("override WKT codegen failed: " + e.Format())
@@ -2720,9 +2996,33 @@ fun TestMultiFileWellKnownTypesAutoProvidedAndToggle(t: ^testing.Test) {
 @Test
 fun TestMultiFileDisambiguatesSameTypeNameAcrossPackages(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("alpha.proto", "syntax = \"proto3\";\npackage alpha;\nmessage Item { int32 id = 1; }\nenum Kind { KIND_UNSPECIFIED = 0; KIND_ALPHA = 1; }\n")
-	files.Set("beta.proto", "syntax = \"proto3\";\npackage beta;\nmessage Item { string label = 1; }\nenum Kind { KIND_UNSPECIFIED = 0; KIND_BETA = 1; }\n")
-	files.Set("app.proto", "syntax = \"proto3\";\npackage app;\nimport \"alpha.proto\";\nimport \"beta.proto\";\nmessage Both {\n  alpha.Item a = 1;\n  beta.Item b = 2;\n  .alpha.Kind ak = 3;\n  beta.Kind bk = 4;\n}\n")
+	files.Set("alpha.proto", """
+		syntax = "proto3";
+		package alpha;
+		message Item { int32 id = 1; }
+		enum Kind { KIND_UNSPECIFIED = 0; KIND_ALPHA = 1; }
+
+		""")
+	files.Set("beta.proto", """
+		syntax = "proto3";
+		package beta;
+		message Item { string label = 1; }
+		enum Kind { KIND_UNSPECIFIED = 0; KIND_BETA = 1; }
+
+		""")
+	files.Set("app.proto", """
+		syntax = "proto3";
+		package app;
+		import "alpha.proto";
+		import "beta.proto";
+		message Both {
+		  alpha.Item a = 1;
+		  beta.Item b = 2;
+		  .alpha.Kind ak = 3;
+		  beta.Kind bk = 4;
+		}
+
+		""")
 	let code = match GenerateFromFiles(files, "app.proto") {
 		.Ok(c) => c
 		.Err(e) => {
@@ -2743,24 +3043,53 @@ fun TestMultiFileDisambiguatesSameTypeNameAcrossPackages(t: ^testing.Test) {
 @Test
 fun TestMultiFileRejectsNormalizedPathCollisions(t: ^testing.Test) {
 	let slashFiles: Map[String, String] = [:]
-	slashFiles.Set("./a.proto", "syntax = \"proto3\";\npackage first;\nmessage A { int32 id = 1; }\n")
-	slashFiles.Set("a.proto", "syntax = \"proto3\";\npackage second;\nmessage A { string name = 1; }\n")
+	slashFiles.Set("./a.proto", """
+		syntax = "proto3";
+		package first;
+		message A { int32 id = 1; }
+
+		""")
+	slashFiles.Set("a.proto", """
+		syntax = "proto3";
+		package second;
+		message A { string name = 1; }
+
+		""")
 	match GenerateFromFiles(slashFiles, "a.proto") {
 		.Ok(_) => t.Fail("normalized path collision ./a.proto vs a.proto must error")
 		.Err(e) => {
 			t.Assert(e.message.Contains("normalize"), "collision error should mention normalization: " + e.message)
-			t.Assert(e.message.Contains("./a.proto") && e.message.Contains("a.proto"), "collision error should name both conflicting files: " + e.message)
+			t.Assert(
+				e.message.Contains("./a.proto") && e.message.Contains("a.proto"),
+				"collision error should name both conflicting files: " + e.message,
+			)
 		}
 	}
 
 	let backslashFiles: Map[String, String] = [:]
-	backslashFiles.Set("dir\\a.proto", "syntax = \"proto3\";\npackage first;\nmessage A { int32 id = 1; }\n")
-	backslashFiles.Set("dir/a.proto", "syntax = \"proto3\";\npackage second;\nmessage A { string name = 1; }\n")
+	backslashFiles.Set("dir\\a.proto", """
+		syntax = "proto3";
+		package first;
+		message A { int32 id = 1; }
+
+		""")
+	backslashFiles.Set("dir/a.proto", """
+		syntax = "proto3";
+		package second;
+		message A { string name = 1; }
+
+		""")
 	match GenerateFromFiles(backslashFiles, "dir/a.proto") {
 		.Ok(_) => t.Fail("normalized path collision dir\\a.proto vs dir/a.proto must error")
 		.Err(e) => {
-			t.Assert(e.message.Contains("normalize"), "backslash collision error should mention normalization: " + e.message)
-			t.Assert(e.message.Contains("dir\\a.proto") && e.message.Contains("dir/a.proto"), "backslash collision error should name both conflicting files: " + e.message)
+			t.Assert(
+				e.message.Contains("normalize"),
+				"backslash collision error should mention normalization: " + e.message,
+			)
+			t.Assert(
+				e.message.Contains("dir\\a.proto") && e.message.Contains("dir/a.proto"),
+				"backslash collision error should name both conflicting files: " + e.message,
+			)
 		}
 	}
 }
@@ -2768,10 +3097,34 @@ fun TestMultiFileRejectsNormalizedPathCollisions(t: ^testing.Test) {
 @Test
 fun TestMultiFileDiamondImportEmitsSharedDependencyOnce(t: ^testing.Test) {
 	let files: Map[String, String] = [:]
-	files.Set("d.proto", "syntax = \"proto3\";\npackage shared;\nmessage D { int32 id = 1; }\n")
-	files.Set("b.proto", "syntax = \"proto3\";\npackage branch;\nimport \"d.proto\";\nmessage B { shared.D d = 1; }\n")
-	files.Set("c.proto", "syntax = \"proto3\";\npackage branch;\nimport \"d.proto\";\nmessage C { shared.D d = 1; }\n")
-	files.Set("a.proto", "syntax = \"proto3\";\npackage root;\nimport \"b.proto\";\nimport \"c.proto\";\nmessage A { branch.B b = 1; branch.C c = 2; }\n")
+	files.Set("d.proto", """
+		syntax = "proto3";
+		package shared;
+		message D { int32 id = 1; }
+
+		""")
+	files.Set("b.proto", """
+		syntax = "proto3";
+		package branch;
+		import "d.proto";
+		message B { shared.D d = 1; }
+
+		""")
+	files.Set("c.proto", """
+		syntax = "proto3";
+		package branch;
+		import "d.proto";
+		message C { shared.D d = 1; }
+
+		""")
+	files.Set("a.proto", """
+		syntax = "proto3";
+		package root;
+		import "b.proto";
+		import "c.proto";
+		message A { branch.B b = 1; branch.C c = 2; }
+
+		""")
 	let code = match GenerateFromFiles(files, "a.proto") {
 		.Ok(c) => c
 		.Err(e) => {
@@ -2794,11 +3147,32 @@ fun TestMultiFileDiamondImportEmitsSharedDependencyOnce(t: ^testing.Test) {
 fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
 	let linBin = FindLocalLinBinary()
 	let pbDir = FindLocalProtobufDir()
-	if linBin == "" || pbDir == "" { return }
+	if linBin == "" || pbDir == "" {
+		return
+	}
 
 	let files: Map[String, String] = [:]
-	files.Set("common/types.proto", "syntax = \"proto3\";\npackage acme.common;\nmessage Envelope {\n  message Header {\n    string key = 1;\n    int32 version = 2;\n  }\n  Header header = 1;\n}\n")
-	files.Set("app.proto", "syntax = \"proto3\";\npackage acme.app;\nimport \"common/types.proto\";\nmessage App {\n  acme.common.Envelope.Header header = 1;\n}\n")
+	files.Set("common/types.proto", """
+		syntax = "proto3";
+		package acme.common;
+		message Envelope {
+		  message Header {
+		    string key = 1;
+		    int32 version = 2;
+		  }
+		  Header header = 1;
+		}
+
+		""")
+	files.Set("app.proto", """
+		syntax = "proto3";
+		package acme.app;
+		import "common/types.proto";
+		message App {
+		  acme.common.Envelope.Header header = 1;
+		}
+
+		""")
 	let generated = match GenerateFromFilesWithOptions(files, "app.proto", CodegenOptions{ protobufImport: "protobuf"; emitBanner: false }) {
 		.Ok(c) => c
 		.Err(e) => {
@@ -2811,7 +3185,9 @@ fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
 	let projDir = tmp + "/multi_pb_app"
 	let srcDir = projDir + "/src"
 	t.Assert(fs.EnsureDir(srcDir).Ok() != .None)
-	if tmp.StartsWith("/") || tmp.Contains(":") { return }
+	if tmp.StartsWith("/") || tmp.Contains(":") {
+		return
+	}
 	let relPbDir = RelPathFromDir(projDir, pbDir)
 	let tomlSrc = """
 		[package]
@@ -2821,8 +3197,35 @@ fun TestMultiFileGeneratedCodeCompilesAndRuns(t: ^testing.Test) {
 
 		[dependencies]
 		protobuf = { path = "
-		""" + relPbDir + "\" }\n\"lin-community/bytes\" = \">=0.3.1\"\n"
-	let testSrc = "@file:When(BuildTarget.IS_TEST)\n\nimport protobuf\nimport std.testing\n\n@Test\nfun TestGeneratedMultiFileRuntime(t: ^testing.Test) {\n\tvar app = App.New()\n\tapp.header = .Some(Envelope_Header{ key: \"hdr\"; version: 9 as I32 })\n\tlet bytes = app.EncodeProto()\n\tlet dec = match App.DecodeProto(bytes) {\n\t\t.Ok(v) => v\n\t\t.Err(e) => {\n\t\t\tt.Fail(e.Message())\n\t\t\treturn\n\t\t}\n\t}\n\tmatch dec.header {\n\t\t.Some(h) => {\n\t\t\tt.Equal(h.key, \"hdr\")\n\t\t\tt.Equal(h.version as I64, 9)\n\t\t}\n\t\t.None => t.Fail(\"expected decoded cross-file header\")\n\t}\n}\n"
+		""" + relPbDir + #"" }\#n"lin-community/bytes" = ">=0.3.1"\#n"#
+	let testSrc = """
+		@file:When(BuildTarget.IS_TEST)
+
+		import protobuf
+		import std.testing
+
+		@Test
+		fun TestGeneratedMultiFileRuntime(t: ^testing.Test) {
+			var app = App.New()
+			app.header = .Some(Envelope_Header{ key: "hdr"; version: 9 as I32 })
+			let bytes = app.EncodeProto()
+			let dec = match App.DecodeProto(bytes) {
+				.Ok(v) => v
+				.Err(e) => {
+					t.Fail(e.Message())
+					return
+				}
+			}
+			match dec.header {
+				.Some(h) => {
+					t.Equal(h.key, "hdr")
+					t.Equal(h.version as I64, 9)
+				}
+				.None => t.Fail("expected decoded cross-file header")
+			}
+		}
+
+		"""
 	t.Assert(fs.WriteText(projDir + "/lin.toml", tomlSrc).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/app.pb.gen.lin", generated).Ok() != .None)
 	t.Assert(fs.WriteText(srcDir + "/multi_test.lin", testSrc).Ok() != .None)
@@ -2845,17 +3248,23 @@ fun TestZeroByteEmptyBoundaryStrictParseAndLegacyOptionsLiteral(t: ^testing.Test
 	t.Assert(r.IsEof(), "empty wire input must be at EOF")
 	match r.ReadTag() {
 		.Ok(_) => t.Fail("ReadTag on empty input must fail")
-		.Err(e) => t.Assert(match e {
-			.UnexpectedEof => true
-			_ => false
-		}, "empty input must report UnexpectedEof")
+		.Err(e) => t.Assert(
+			match e {
+				.UnexpectedEof => true
+				_ => false
+			},
+			"empty input must report UnexpectedEof",
+		)
 	}
 	match r.ReadString() {
 		.Ok(_) => t.Fail("ReadString on empty input must fail")
-		.Err(e) => t.Assert(match e {
-			.UnexpectedEof => true
-			_ => false
-		}, "empty ReadString must report UnexpectedEof")
+		.Err(e) => t.Assert(
+			match e {
+				.UnexpectedEof => true
+				_ => false
+			},
+			"empty ReadString must report UnexpectedEof",
+		)
 	}
 	let wEmpty = ProtoWriter.New()
 	t.Equal(wEmpty.Bytes().Len(), 0, "empty writer emits zero bytes")
@@ -2869,7 +3278,14 @@ fun TestZeroByteEmptyBoundaryStrictParseAndLegacyOptionsLiteral(t: ^testing.Test
 	t.Assert(BytesEq(wz.Bytes(), [0x0Au8, 0x00u8, 0x12u8, 0x00u8]), "zero-length string/bytes fields")
 
 	// Strict schema numeric parsing: valid surrounding grammar whitespace accepted, embedded garbage rejected.
-	let wsFd = match ParseProto("syntax = \"proto3\";\nmessage M {\n  int32 a =   7 ;\n  int32 b = 0x0A;\n}\n") {
+	let wsFd = match ParseProto("""
+		syntax = "proto3";
+		message M {
+		  int32 a =   7 ;
+		  int32 b = 0x0A;
+		}
+
+		""") {
 		.Ok(f) => f
 		.Err(e) => {
 			t.Fail("valid whitespace/hex field numbers failed: " + e.Format())
@@ -2878,7 +3294,11 @@ fun TestZeroByteEmptyBoundaryStrictParseAndLegacyOptionsLiteral(t: ^testing.Test
 	}
 	t.Equal(wsFd.messages[0].fields[0].number as I64, 7)
 	t.Equal(wsFd.messages[0].fields[1].number as I64, 10)
-	let badInputs = ["syntax = \"proto3\";\nmessage M { int32 a = ; }\n", "syntax = \"proto3\";\nmessage M { int32 a = 1 2; }\n", "syntax = \"proto3\";\nmessage M { int32 a = 12x; }\n"]
+	let badInputs = [
+		#"syntax = "proto3";\#nmessage M { int32 a = ; }\#n"#,
+		#"syntax = "proto3";\#nmessage M { int32 a = 1 2; }\#n"#,
+		#"syntax = "proto3";\#nmessage M { int32 a = 12x; }\#n"#,
+	]
 	for src in badInputs {
 		match ParseProto(src) {
 			.Ok(_) => t.Fail("malformed numeric schema must be rejected: " + src)
@@ -2920,7 +3340,18 @@ fun TestGenKitKeywordDriftAndCaseDelegation(t: ^testing.Test) {
 	t.Equal(ToUpperSnakeCase(""), "UNNAMED", "upper snake empty")
 
 	// Generated code escapes drift-word field names and Self message/enum names safely.
-	let driftProto = "syntax = \"proto3\";\nmessage Self {\n  string panic = 1;\n  string internal = 2;\n  string asm = 3;\n  string fixed = 4;\n  string recover = 5;\n  string select = 6;\n}\n"
+	let driftProto = """
+		syntax = "proto3";
+		message Self {
+		  string panic = 1;
+		  string internal = 2;
+		  string asm = 3;
+		  string fixed = 4;
+		  string recover = 5;
+		  string select = 6;
+		}
+
+		"""
 	let genCode = match GenerateFromProtoSource("drift.proto", driftProto, CodegenOptions.Default()) {
 		.Ok(c) => c
 		.Err(e) => {

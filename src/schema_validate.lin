@@ -1,5 +1,3 @@
-import bytes
-
 def Parser {
 	fun ParseFile(var self) -> FileDescriptor ! ParseError {
 		var pkgName = ""
@@ -28,7 +26,7 @@ def Parser {
 				} else if val == "proto2" {
 					self.syntax = .Proto2
 				} else {
-					return .Err(self.ErrAt(valTok, "unsupported syntax '" + val + "' (expected \"proto2\" or \"proto3\")"))
+					return .Err(self.ErrAt(valTok, "unsupported syntax '" + val + #"' (expected "proto2" or "proto3")"#))
 				}
 				_ = try self.ExpectKind(.Semi, "';'")
 				continue

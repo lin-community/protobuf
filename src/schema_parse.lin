@@ -167,7 +167,9 @@ def Lexer {
 // ============================================================================
 
 fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
-	if raw.Len() == 0 { return .Err("empty integer literal") }
+	if raw.Len() == 0 {
+		return .Err("empty integer literal")
+	}
 	var acc: U64 = 0u64
 	if raw.Len() >= 2 && raw.ByteAt(0) == b'0' && (raw.ByteAt(1) == b'x' || raw.ByteAt(1) == b'X') {
 		var i = 2
@@ -187,7 +189,9 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 		var i = 1
 		for i < raw.Len() {
 			let b = raw.ByteAt(i)
-			if b < b'0' || b > b'7' { return .Err("invalid octal integer: " + raw) }
+			if b < b'0' || b > b'7' {
+				return .Err("invalid octal integer: " + raw)
+			}
 			let digit = (b - b'0') as U64
 			if acc > (0x8000000000000000u64 - digit) / 8u64 {
 				return .Err("integer literal overflow: " + raw)
@@ -199,7 +203,9 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 		var i = 0
 		for i < raw.Len() {
 			let b = raw.ByteAt(i)
-			if b < b'0' || b > b'9' { return .Err("invalid decimal integer: " + raw) }
+			if b < b'0' || b > b'9' {
+				return .Err("invalid decimal integer: " + raw)
+			}
 			let digit = (b - b'0') as U64
 			if acc > (0x8000000000000000u64 - digit) / 10u64 {
 				return .Err("integer literal overflow: " + raw)
@@ -210,7 +216,9 @@ fun ParseProtoInt64(raw: String, neg: Bool) -> Result[I64, String] {
 	}
 
 	if neg {
-		if acc == 0x8000000000000000u64 { return .Ok(-9223372036854775807 - 1) }
+		if acc == 0x8000000000000000u64 {
+			return .Ok(-9223372036854775807 - 1)
+		}
 		if acc > 0x7FFFFFFFFFFFFFFFu64 {
 			return .Err("signed 64-bit integer underflow: -" + raw)
 		}
@@ -248,13 +256,17 @@ def Parser {
 	}
 
 	fun Cur(self) -> Token {
-		if self.pos < self.tokens.Len() { return self.tokens[self.pos] }
+		if self.pos < self.tokens.Len() {
+			return self.tokens[self.pos]
+		}
 		self.tokens[self.tokens.Len() - 1]
 	}
 
 	fun PeekOffset(self, off: I64) -> Token {
 		let idx = self.pos + off
-		if idx >= 0 && idx < self.tokens.Len() { return self.tokens[idx] }
+		if idx >= 0 && idx < self.tokens.Len() {
+			return self.tokens[idx]
+		}
 		self.tokens[self.tokens.Len() - 1]
 	}
 
@@ -283,7 +295,11 @@ def Parser {
 	fun ExpectKind(var self, kind: TokenKind, label: String) -> Token ! ParseError {
 		let t = self.Cur()
 		if t.kind != kind {
-			let got = if t.kind == .Eof { "end of file" } else { "'" + t.text + "'" }
+			let got = if t.kind == .Eof {
+				"end of file"
+			} else {
+				"'" + t.text + "'"
+			}
 			return .Err(self.ErrAt(t, "expected " + label + ", got " + got))
 		}
 		.Ok(self.Advance())
@@ -296,7 +312,11 @@ def Parser {
 	fun ExpectWord(var self, word: String) -> Token ! ParseError {
 		let t = self.Cur()
 		if t.kind != .Ident || t.text != word {
-			let got = if t.kind == .Eof { "end of file" } else { "'" + t.text + "'" }
+			let got = if t.kind == .Eof {
+				"end of file"
+			} else {
+				"'" + t.text + "'"
+			}
 			return .Err(self.ErrAt(t, "expected '" + word + "', got " + got))
 		}
 		.Ok(self.Advance())
@@ -304,7 +324,9 @@ def Parser {
 
 	fun ReadStringConcat(var self) -> String ! ParseError {
 		let first = try self.ExpectKind(.StringLit, "string literal")
-		if self.Cur().kind != .StringLit { return .Ok(first.text) }
+		if self.Cur().kind != .StringLit {
+			return .Ok(first.text)
+		}
 		let sb = StringBuilder.New()
 		sb.Append(first.text)
 		for self.Cur().kind == .StringLit {
@@ -435,7 +457,9 @@ def Parser {
 
 	fun ParseCompactOptions(var self) -> List[ProtoOption] ! ParseError {
 		let opts: List[ProtoOption] = []
-		if self.Cur().kind != .LBracket { return .Ok(opts) }
+		if self.Cur().kind != .LBracket {
+			return .Ok(opts)
+		}
 		_ = self.Advance()
 		for self.Cur().kind != .RBracket {
 			let line = self.Cur().line

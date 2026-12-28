@@ -164,7 +164,9 @@ def ParseError {
 	/// Formats this error as `file:line:col: message` (or `line:col: message` if `file` is empty).
 	pub fun Format(self) -> String {
 		let loc = self.line.ToString() + ":" + self.col.ToString()
-		if self.file.Len() > 0 { return self.file + ":" + loc + ": " + self.message }
+		if self.file.Len() > 0 {
+			return self.file + ":" + loc + ": " + self.message
+		}
 		loc + ": " + self.message
 	}
 }
@@ -234,11 +236,11 @@ struct Token {
 }
 
 fun IsProtoIdentStart(b: U8) -> Bool {
-	b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b == b'_'
+	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
 }
 
 fun IsProtoIdentCont(b: U8) -> Bool {
-	IsProtoIdentStart(b) || b >= b'0' && b <= b'9'
+	IsProtoIdentStart(b) || (b >= b'0' && b <= b'9')
 }
 
 fun IsDigitByte(b: U8) -> Bool {
@@ -246,7 +248,7 @@ fun IsDigitByte(b: U8) -> Bool {
 }
 
 fun IsHexByte(b: U8) -> Bool {
-	b >= b'0' && b <= b'9' || b >= b'a' && b <= b'f' || b >= b'A' && b <= b'F'
+	(b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
 }
 
 struct Lexer {
@@ -278,17 +280,23 @@ def Lexer {
 	}
 
 	fun Peek(self) -> U8 {
-		if self.pos >= self.src.Len() { return 0u8 }
+		if self.pos >= self.src.Len() {
+			return 0u8
+		}
 		self.src.ByteAt(self.pos)
 	}
 
 	fun PeekNext(self) -> U8 {
-		if self.pos + 1 >= self.src.Len() { return 0u8 }
+		if self.pos + 1 >= self.src.Len() {
+			return 0u8
+		}
 		self.src.ByteAt(self.pos + 1)
 	}
 
 	fun Advance(var self) -> U8 {
-		if self.pos >= self.src.Len() { return 0u8 }
+		if self.pos >= self.src.Len() {
+			return 0u8
+		}
 		let b = self.src.ByteAt(self.pos)
 		self.pos += 1
 		if b == b'\n' {
@@ -457,7 +465,11 @@ def Lexer {
 				return .Err(self.ErrAt(startLine, startCol, "invalid exponent in float literal"))
 			}
 		}
-		let kind = if isFloat { TokenKind.FloatLit } else { TokenKind.IntLit }
+		let kind = if isFloat {
+			TokenKind.FloatLit
+		} else {
+			TokenKind.IntLit
+		}
 		.Ok(Token{
 			kind: kind
 			text: self.src.Slice(startPos, self.pos)

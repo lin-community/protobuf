@@ -24,29 +24,29 @@ fun BenchIntList(n: I64) -> List[I32] {
 
 fun BenchSampleProtoSource() -> String {
 	"""
-		syntax = "proto3";
-		package bench.v1;
+	syntax = "proto3";
+	package bench.v1;
 
-		enum Status {
-			STATUS_UNSPECIFIED = 0;
-			STATUS_ACTIVE = 1;
-			STATUS_DONE = 2;
-		}
+	enum Status {
+		STATUS_UNSPECIFIED = 0;
+		STATUS_ACTIVE = 1;
+		STATUS_DONE = 2;
+	}
 
-		message Item {
-			int64 id = 1;
-			string name = 2;
-			bytes payload = 3;
-			Status status = 4;
-		}
+	message Item {
+		int64 id = 1;
+		string name = 2;
+		bytes payload = 3;
+		Status status = 4;
+	}
 
-		message Batch {
-			string label = 1;
-			repeated Item items = 2;
-			repeated int32 scores = 3;
-			map<string, int64> counters = 4;
-		}
-		"""
+	message Batch {
+		string label = 1;
+		repeated Item items = 2;
+		repeated int32 scores = 3;
+		map<string, int64> counters = 4;
+	}
+	"""
 }
 
 fun BenchDecodeWire(wire: List[U8]) -> I64 ! ProtoError {
@@ -80,13 +80,13 @@ fun BenchWireEncodeBytes1KB(b: ^testing.Bench) {
 	let payload = BenchPayload(1024)
 	let nums = BenchIntList(64)
 	b.SetBytes(1024)
-	b.Iter(() => {
+	b.Iter { =>
 		var w = ProtoWriter.New()
 		w.WriteStringField(1 as I32, "protobuf-benchmark-payload")
 		w.WriteBytesField(2 as I32, payload)
 		w.WritePackedInt32(3 as I32, nums)
 		b.Keep(w.Len())
-	})
+	}
 }
 
 @Bench
@@ -99,13 +99,13 @@ fun BenchWireDecodeBytes1KB(b: ^testing.Bench) {
 	w.WritePackedInt32(3 as I32, nums)
 	let wire = w.Bytes()
 	b.SetBytes(1024)
-	b.Iter(() => {
+	b.Iter { =>
 		let total = match BenchDecodeWire(wire) {
 			.Ok(v) => v
 			.Err(_) => 0
 		}
 		b.Keep(total)
-	})
+	}
 }
 
 @Bench
@@ -115,7 +115,7 @@ fun BenchWirePackedInt32_1K(b: ^testing.Bench) {
 	w.WritePackedInt32(1 as I32, nums)
 	let wire = w.Bytes()
 	b.SetBytes(wire.Len())
-	b.Iter(() => {
+	b.Iter { =>
 		var r = ProtoReader.New(wire)
 		_ = match r.ReadTag() {
 			.Ok(_) => {}
@@ -126,20 +126,20 @@ fun BenchWirePackedInt32_1K(b: ^testing.Bench) {
 			.Err(_) => []
 		}
 		b.Keep(vals.Len())
-	})
+	}
 }
 
 @Bench
 fun BenchSchemaParseSampleProto(b: ^testing.Bench) {
 	let src = BenchSampleProtoSource()
 	b.SetBytes(src.Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let fd = match ParseProtoNamed("bench.proto", src) {
 			.Ok(v) => v
 			.Err(_) => return
 		}
 		b.Keep(fd.messages.Len())
-	})
+	}
 }
 
 @Bench
@@ -147,11 +147,11 @@ fun BenchCodegenSampleProto(b: ^testing.Bench) {
 	let src = BenchSampleProtoSource()
 	let opts = CodegenOptions.Default()
 	b.SetBytes(src.Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let code = match GenerateFromProtoSource("bench.proto", src, opts) {
 			.Ok(v) => v
 			.Err(_) => ""
 		}
 		b.Keep(code.Len())
-	})
+	}
 }
