@@ -1,24 +1,37 @@
 # protobuf
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin Protocol Buffers (`proto2` & `proto3`) binary wire format codec, `.proto` schema parser, and `std.gen` source code generator.
 
-- **100% Pure Lin (`[pure]`)**: 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。Zero third-party dependencies, zero FFI (`std.ffi` / `@Extern` / `@Link`); the only dependency is the pure-Lin package `lin-community/bytes` 0.3.1.
-- **Binary Wire Format Codec (`src/wire.lin`)**:
+- **100% Pure Lin (`[pure]`)**: Zero third-party dependencies, zero FFI (`std.ffi` / `@Extern` / `@Link`); depends only on pure-Lin packages `lin-community/bytes` (`>=0.3.1`) and `lin-community/gen-kit` (`>=0.1.0`).
+- **Binary Wire Format Codec (`src/wire.lin`, `src/proto_reader.lin`, `src/proto_writer.lin`)**:
   - `ProtoWriter` & `ProtoReader` with strict 10-byte / 64-bit varint overflow checks and configurable submessage recursion limits.
   - ZigZag encoding/decoding (`sint32` / `sint64`), little-endian `fixed32`/`fixed64`/`sfixed32`/`sfixed64`, and bit-exact IEEE-754 `float`/`double` via `core.mem.BitCast`.
   - UTF-8 validated `string`, length-delimited `bytes`, zero-copy bounded submessage readers, all packed repeated types, and unknown field skipping (`SkipField`) & raw capture (`ReadRawField`).
-- **`.proto` Lexer & Schema AST Parser (`src/schema.lin`)**:
+- **`.proto` Lexer & Schema AST Parser (`src/schema.lin`, `src/schema_parse.lin`, `src/schema_options.lin`, `src/schema_validate.lin`)**:
   - Full `proto2` & `proto3` support: `syntax`, `package`, `import` (`public` / `weak`), `option` (including custom & aggregate `{ ... }` options), `message` (nested messages, nested enums, `optional` / `required` / `repeated`, `map<K, V>`, `oneof`, `reserved`, `extensions`, field options like `[packed = true]` & `[default = ...]`), `enum` (negative values & `allow_alias`), `service` & `rpc` (unary, client-streaming, server-streaming, bidi-streaming), line/block comments, and `file:line:col` parse diagnostics.
-- **Lin Code Generator & `std.gen` Plugin (`src/codegen.lin`)**:
+- **Lin Code Generator & `std.gen` Plugin (`src/codegen*.lin`)**:
   - Generates idiomatic, warning-free Lin `enum`s (`FromProto` / `ToProto` / `FromProtoOrDefault`), `struct`s (`New` / `EncodeProto` / `EncodeProtoTo` / `DecodeProto` / `DecodeProtoFrom` / `MergeProtoFrom`), `oneof` algebraic enums, deterministic `map<K, V>` encoding, packed & unpacked repeated decoding, recursive message boxing, unknown field skipping, and `service` / `rpc` descriptor metadata constants ready for pure-Lin gRPC.
   - Native `lin.toml` `[[generators]]` (`phase = "pre"`) integration via `protobuf.RunCli()`.
+
+## Recent Changes (`0.1.9`)
+
+- Fixed `RelPathFromDir` handling on absolute `TempDir` paths.
+- Migrated `std.gen` aliases, upgraded compatibility to Lin `>=0.22.0`, and cleared compiler warnings.
 
 ## Installation
 
 ```toml
 [dependencies]
-protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.5" }
+"lin-community/protobuf" = "0.1.9"
 ```
+
+```bash
+lin fetch
+```
+
+Requires Lin `>=0.22.0`. Dependencies: `lin-community/bytes >=0.3.1`, `lin-community/gen-kit >=0.1.0`.
 
 ## Quick Start
 
@@ -84,7 +97,7 @@ Register it in `lin.toml`:
 
 ```toml
 [dependencies]
-protobuf = { git = "https://github.com/lin-community/protobuf", tag = "0.1.5" }
+"lin-community/protobuf" = "0.1.9"
 
 [[generators]]
 name = "pb"
@@ -108,16 +121,15 @@ fun Example() -> pb.User ! protobuf.ProtoError {
 }
 ```
 
-## Benchmarks
+## Historical Performance Baseline
 
-`src/protobuf_bench_test.lin` provides fixed-size `@Bench` benchmarks for wire encode/decode,
-packed repeated decoding, schema parsing, and code generation:
+`src/protobuf_bench_test.lin` provides fixed-size `@Bench` benchmarks for wire encode/decode, packed repeated decoding, schema parsing, and code generation:
 
 ```bash
 lin bench --samples 5 --time 200ms
 ```
 
-Sample run (`0.20.0`, `aarch64-macos`, samples=5, time=200ms; 1 KiB payload / 64 packed ints / sample `.proto`):
+Historical baseline run (**Lin 0.20.0**, `aarch64-macos`, samples=5, time=200ms; 1 KiB payload / 64 packed ints / sample `.proto`):
 
 | Benchmark | Median | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: |
