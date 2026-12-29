@@ -1,6 +1,5 @@
 //! Pure-Lin Protocol Buffers source code generator with `std.gen` (`phase = "pre"`) integration.
 
-import std.gen
 import std.strings
 import gen_kit
 
