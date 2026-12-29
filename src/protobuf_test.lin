@@ -3725,3 +3725,88 @@ fun TestConcurrentProtobufRaceStress(t: ^testing.Test) {
 	}
 	t.Assert(allOk, "8 concurrent protobuf workers passed race stress")
 }
+
+@Test
+fun TestZeroCopySliceApiAndNoGcFastPaths(t: ^testing.Test) {
+	let dst: List[U8] = List[U8].WithCapacity(128)
+	var w = ProtoWriter.Into(dst)
+	w.WriteInt64Field(1 as I32, 123456789012345)
+	w.WriteStringField(2 as I32, "hello-world-ascii-fast-path-1234567890")
+	w.WriteBytesSliceField(3 as I32, b"\x00\x01\xfe\xff")
+	w.WriteStringField(4 as I32, "UTF-8: 日本語🚀")
+	w.WriteFixed32Field(5 as I32, 0xDEADBEEFu32)
+	w.WriteFixed64Field(6 as I32, 0x0123456789ABCDEFu64)
+	w.WriteInt32Field(200 as I32, -42 as I32)
+	let subBuf: List[U8] = []
+	var sw = ProtoWriter.Into(subBuf)
+	sw.WriteBoolField(1 as I32, true)
+	w.WriteMessageSliceField(7 as I32, sw.AsSlice())
+
+	// ProtoWriter.Into wrote directly into dst without copying.
+	t.Equal(dst.Len(), w.Len())
+	t.Assert(w.AsSlice() == dst.AsSlice())
+
+	// ProtoReader.FromSlice + ReadBytesSlice + ReadStringBytesSlice (zero-copy).
+	var r = ProtoReader.FromSlice(w.AsSlice())
+	let t1 = t.AssertOk(r.ReadTag())
+	t.Equal(t1.fieldNumber as I64, 1)
+	t.Equal(t.AssertOk(r.ReadInt64()), 123456789012345)
+
+	let t2 = t.AssertOk(r.ReadTag())
+	t.Equal(t2.fieldNumber as I64, 2)
+	let s2 = t.AssertOk(r.ReadStringBytesSlice())
+	t.Assert(s2 == b"hello-world-ascii-fast-path-1234567890")
+
+	let t3 = t.AssertOk(r.ReadTag())
+	t.Equal(t3.fieldNumber as I64, 3)
+	let b3 = t.AssertOk(r.ReadBytesSlice())
+	t.Assert(b3 == b"\x00\x01\xfe\xff")
+
+	let t4 = t.AssertOk(r.ReadTag())
+	t.Equal(t4.fieldNumber as I64, 4)
+	t.Equal(t.AssertOk(r.ReadString()), "UTF-8: 日本語🚀")
+
+	let t5 = t.AssertOk(r.ReadTag())
+	t.Equal(t5.fieldNumber as I64, 5)
+	t.Assert(t.AssertOk(r.ReadFixed32()) == 0xDEADBEEFu32)
+
+	let t6 = t.AssertOk(r.ReadTag())
+	t.Equal(t6.fieldNumber as I64, 6)
+	t.Assert(t.AssertOk(r.ReadFixed64()) == 0x0123456789ABCDEFu64)
+
+	let t200 = t.AssertOk(r.ReadTag())
+	t.Equal(t200.fieldNumber as I64, 200)
+	t.Equal(t.AssertOk(r.ReadInt32()) as I64, -42)
+
+	let t7 = t.AssertOk(r.ReadTag())
+	t.Equal(t7.fieldNumber as I64, 7)
+	var sub = t.AssertOk(r.ReadSubReader())
+	let st1 = t.AssertOk(sub.ReadTag())
+	t.Equal(st1.fieldNumber as I64, 1)
+	t.Assert(t.AssertOk(sub.ReadBool()))
+	t.Assert(sub.IsEof())
+	t.Assert(r.IsEof())
+
+	// Validate invalid UTF-8 rejected by ReadStringBytesSlice and IsValidUtf8Slice.
+	t.Assert(!IsValidUtf8Slice(b"abcdefgh\xFF"))
+	t.Assert(!IsValidUtf8Slice(b"\xED\xA0\x80"))
+	t.Assert(IsValidUtf8Slice(b"pure-ascii-over-8-bytes-long-ok"))
+	let badStrWire: List[U8] = [0x0Au8, 0x02u8, 0xC0u8, 0xAFu8]
+	var badR = ProtoReader.FromSlice(badStrWire.AsSlice())
+	_ = t.AssertOk(badR.ReadTag())
+	match badR.ReadStringBytesSlice() {
+		.Err(.InvalidUtf8) => {}
+		_ => t.Fail("ReadStringBytesSlice must reject overlong UTF-8")
+	}
+
+	// FromSliceWithMaxDepth enforces recursion limit.
+	let nested: List[U8] = [0x0Au8, 0x02u8, 0x0Au8, 0x00u8]
+	var rLim = ProtoReader.FromSliceWithMaxDepth(nested.AsSlice(), 1)
+	_ = t.AssertOk(rLim.ReadTag())
+	var sLim = t.AssertOk(rLim.ReadSubReader())
+	_ = t.AssertOk(sLim.ReadTag())
+	match sLim.ReadSubReader() {
+		.Err(.RecursionLimitExceeded) => {}
+		_ => t.Fail("FromSliceWithMaxDepth must enforce maxDepth=1")
+	}
+}

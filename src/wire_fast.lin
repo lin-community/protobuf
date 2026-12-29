@@ -1,0 +1,239 @@
+//! `@NoGC` hot-path wire primitives for Protocol Buffers (`Slice[U8]` varint, fixed-width LE, and UTF-8 validation).
+@file:NoGC
+
+import core.mem
+
+const VARINT_ERR_EOF: I64 = -1
+const VARINT_ERR_OVERFLOW: I64 = -2
+
+@When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
+	@Inline
+	unsafe fun ReadU32LEFastPtr(p: *U8) -> U32 {
+		unsafe {
+			mem.ReadUnaligned[U32](p as *U32)
+		}
+	}
+
+	@Inline
+	unsafe fun ReadU64LEFastPtr(p: *U8) -> U64 {
+		unsafe {
+			mem.ReadUnaligned[U64](p as *U64)
+		}
+	}
+
+	@Inline
+	unsafe fun WriteU32LEFastPtr(p: *U8, v: U32) {
+		unsafe {
+			mem.WriteUnaligned[U32](p as *U32, v)
+		}
+	}
+
+	@Inline
+	unsafe fun WriteU64LEFastPtr(p: *U8, v: U64) {
+		unsafe {
+			mem.WriteUnaligned[U64](p as *U64, v)
+		}
+	}
+}
+
+@When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
+	@Inline
+	unsafe fun ReadU32LEFastPtr(p: *U8) -> U32 {
+		unsafe {
+			(p[0] as U32) | ((p[1] as U32) << 8u32) | ((p[2] as U32) << 16u32) | ((p[3] as U32) << 24u32)
+		}
+	}
+
+	@Inline
+	unsafe fun ReadU64LEFastPtr(p: *U8) -> U64 {
+		unsafe {
+			(p[0] as U64) | ((p[1] as U64) << 8u64) | ((p[2] as U64) << 16u64) |
+				((p[3] as U64) << 24u64) | ((p[4] as U64) << 32u64) | ((p[5] as U64) << 40u64) |
+				((p[6] as U64) << 48u64) | ((p[7] as U64) << 56u64)
+		}
+	}
+
+	@Inline
+	unsafe fun WriteU32LEFastPtr(p: *U8, v: U32) {
+		unsafe {
+			p[0] = (v & 0xFFu32) as U8
+			p[1] = ((v >> 8u32) & 0xFFu32) as U8
+			p[2] = ((v >> 16u32) & 0xFFu32) as U8
+			p[3] = ((v >> 24u32) & 0xFFu32) as U8
+		}
+	}
+
+	@Inline
+	unsafe fun WriteU64LEFastPtr(p: *U8, v: U64) {
+		unsafe {
+			p[0] = (v & 0xFFu64) as U8
+			p[1] = ((v >> 8u64) & 0xFFu64) as U8
+			p[2] = ((v >> 16u64) & 0xFFu64) as U8
+			p[3] = ((v >> 24u64) & 0xFFu64) as U8
+			p[4] = ((v >> 32u64) & 0xFFu64) as U8
+			p[5] = ((v >> 40u64) & 0xFFu64) as U8
+			p[6] = ((v >> 48u64) & 0xFFu64) as U8
+			p[7] = ((v >> 56u64) & 0xFFu64) as U8
+		}
+	}
+}
+
+/// Decodes a base-128 unsigned 64-bit varint from `data[pos..end)` in `@NoGC` mode.
+///
+/// Returns `.(value, nextPos)` on success, `.(0, VARINT_ERR_EOF)` on truncation,
+/// or `.(0, VARINT_ERR_OVERFLOW)` on 10-byte / 64-bit overflow.
+@Inline
+fun DecodeVarintNoGC(data: Slice[U8], pos: I64, end: I64) -> struct(U64, I64) {
+	if pos >= end {
+		return .(0u64, VARINT_ERR_EOF)
+	}
+	fixed (data) {
+		// SAFETY: `pos < end <= data.Len()` and `data` is pinned by `fixed`.
+		unsafe {
+			let p = data.AsPtr() + pos
+			let b0 = p[0]
+			if b0 < 0x80u8 {
+				return .(b0 as U64, pos + 1)
+			}
+			let rem = end - pos
+			if rem >= 2 {
+				let b1 = p[1]
+				if b1 < 0x80u8 {
+					return .(((b0 & 0x7Fu8) as U64) | ((b1 as U64) << 7u64), pos + 2)
+				}
+			}
+			var result: U64 = (b0 & 0x7Fu8) as U64
+			var shift: U64 = 7u64
+			var i: I64 = 1
+			let limit = if rem < 10 { rem } else { 10 }
+			for i < limit {
+				let b = p[i]
+				if i == 9 && b > 1u8 {
+					return .(0u64, VARINT_ERR_OVERFLOW)
+				}
+				result |= ((b & 0x7Fu8) as U64) << shift
+				if b < 0x80u8 {
+					return .(result, pos + i + 1)
+				}
+				shift += 7u64
+				i += 1
+			}
+			if limit < 10 {
+				return .(0u64, VARINT_ERR_EOF)
+			}
+			.(0u64, VARINT_ERR_OVERFLOW)
+		}
+	}
+}
+
+/// Encodes `val` into `out[0..10]` as a base-128 varint and returns the encoded byte length (`1..10`).
+@Inline
+fun EncodeVarintIntoBuf(var out: Array[U8, 10], val: U64) -> I64 {
+	var v = val
+	var n: I64 = 0
+	for v >= 0x80u64 {
+		out[n] = ((v & 0x7Fu64) | 0x80u64) as U8
+		v = v >> 7u64
+		n += 1
+	}
+	out[n] = v as U8
+	n + 1
+}
+
+/// Strict RFC 3629 UTF-8 validation over `Slice[U8]` in `@NoGC` mode with 8-byte SWAR ASCII fast-path.
+pub fun IsValidUtf8Slice(data: Slice[U8]) -> Bool {
+	let n = data.Len()
+	if n == 0 {
+		return true
+	}
+	fixed (data) {
+		// SAFETY: All reads are bounded by `0 <= i < n == data.Len()` and `data` is pinned by `fixed`.
+		unsafe {
+			let p = data.AsPtr()
+			var i: I64 = 0
+			for i < n {
+				// Fast-path: validate 8 ASCII bytes per iteration via unaligned U64 load.
+				for n - i >= 8 {
+					let w = ReadU64LEFastPtr(p + i)
+					if (w & 0x8080808080808080u64) != 0u64 {
+						break
+					}
+					i += 8
+				}
+				if i >= n {
+					return true
+				}
+				let b0 = p[i] as I64
+				if b0 < 0x80 {
+					i += 1
+				} else if b0 >= 0xC2 && b0 <= 0xDF {
+					if n - i < 2 {
+						return false
+					}
+					if ((p[i + 1] as I64) & 0xC0) != 0x80 {
+						return false
+					}
+					i += 2
+				} else if b0 >= 0xE0 && b0 <= 0xEF {
+					if n - i < 3 {
+						return false
+					}
+					let b1 = p[i + 1] as I64
+					let b2 = p[i + 2] as I64
+					if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
+						return false
+					}
+					if b0 == 0xE0 && b1 < 0xA0 {
+						return false
+					}
+					if b0 == 0xED && b1 >= 0xA0 {
+						return false
+					}
+					i += 3
+				} else if b0 >= 0xF0 && b0 <= 0xF4 {
+					if n - i < 4 {
+						return false
+					}
+					let b1 = p[i + 1] as I64
+					let b2 = p[i + 2] as I64
+					let b3 = p[i + 3] as I64
+					if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
+						return false
+					}
+					if b0 == 0xF0 && b1 < 0x90 {
+						return false
+					}
+					if b0 == 0xF4 && b1 >= 0x90 {
+						return false
+					}
+					i += 4
+				} else {
+					return false
+				}
+			}
+		}
+	}
+	true
+}
+
+/// Counts varint terminators (`(b & 0x80) == 0`) in `data[pos..end)` without GC or bounds checks.
+fun CountVarintTerminatorsNoGC(data: Slice[U8], pos: I64, end: I64) -> I64 {
+	var count: I64 = 0
+	if pos >= end {
+		return 0
+	}
+	fixed (data) {
+		// SAFETY: `0 <= pos <= end <= data.Len()` and `data` is pinned by `fixed`.
+		unsafe {
+			let p = data.AsPtr()
+			var i = pos
+			for i < end {
+				if p[i] < 0x80u8 {
+					count += 1
+				}
+				i += 1
+			}
+		}
+	}
+	count
+}

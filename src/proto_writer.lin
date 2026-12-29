@@ -1,6 +1,11 @@
 def ProtoReader {
 	/// Creates a `ProtoReader` over the full byte list `data`.
 	pub fun New(data: List[U8]) -> ProtoReader {
+		ProtoReader.FromSlice(data.AsSlice())
+	}
+
+	/// Creates a zero-copy `ProtoReader` directly over a `Slice[U8]`.
+	pub fun FromSlice(data: Slice[U8]) -> ProtoReader {
 		ProtoReader{
 			data: data
 			pos: 0
@@ -11,25 +16,42 @@ def ProtoReader {
 		}
 	}
 
+	/// Creates a zero-copy `ProtoReader` over `data` with an explicit maximum recursion depth.
+	pub fun FromSliceWithMaxDepth(data: Slice[U8], maxDepth: I64) -> ProtoReader {
+		ProtoReader{
+			data: data
+			pos: 0
+			end: data.Len()
+			depth: 0
+			maxDepth: if maxDepth > 0 {
+				maxDepth
+			} else {
+				DEFAULT_RECURSION_LIMIT
+			}
+			lastTag: 0 as I32
+		}
+	}
+
 	/// Creates a bounded `ProtoReader` over `data[start..end)` with explicit recursion limit.
 
 	pub fun FromRange(data: List[U8], start: I64, end: I64, maxDepth: I64) -> ProtoReader {
+		let sl = data.AsSlice()
 		let s = if start < 0 {
 			0
-		} else if start > data.Len() {
-			data.Len()
+		} else if start > sl.Len() {
+			sl.Len()
 		} else {
 			start
 		}
 		let e = if end < s {
 			s
-		} else if end > data.Len() {
-			data.Len()
+		} else if end > sl.Len() {
+			sl.Len()
 		} else {
 			end
 		}
 		ProtoReader{
-			data: data
+			data: sl
 			pos: s
 			end: e
 			depth: 0
@@ -73,25 +95,13 @@ def ProtoReader {
 	/// Reads a base-128 unsigned 64-bit varint with strict 10-byte limit and overflow detection.
 
 	pub fun ReadVarint(var self) -> U64 ! ProtoError {
-		var result: U64 = 0u64
-		var shift: U64 = 0u64
-		var i: I64 = 0
-		for i < 10 {
-			if self.pos >= self.end {
-				return .Err(.UnexpectedEof)
-			}
-			let b = self.data[self.pos]
-			self.pos += 1
-			// On the 10th byte (shift == 63), only bit 0 is representable in U64.
-			if i == 9 && b > 1u8 {
-				return .Err(.VarintOverflow)
-			}
-			result = result | (((b & 0x7Fu8) as U64) << shift)
-			if (b & 0x80u8) == 0u8 {
-				return .Ok(result)
-			}
-			shift += 7u64
-			i += 1
+		let res = DecodeVarintNoGC(self.data, self.pos, self.end)
+		if res.1 >= 0 {
+			self.pos = res.1
+			return .Ok(res.0)
+		}
+		if res.1 == VARINT_ERR_EOF {
+			return .Err(.UnexpectedEof)
 		}
 		.Err(.VarintOverflow)
 	}
@@ -99,6 +109,26 @@ def ProtoReader {
 	/// Reads and validates the next protobuf field tag.
 
 	pub fun ReadTag(var self) -> ProtoTag ! ProtoError {
+		if self.pos < self.end {
+			let b0 = self.data[self.pos]
+			if b0 < 0x80u8 {
+				let wtRaw = (b0 & 7u8) as U32
+				let fnum = (b0 >> 3u8) as I32
+				if fnum != 0 as I32 && wtRaw <= 5u32 {
+					self.pos += 1
+					self.lastTag = fnum
+					let wt = match wtRaw {
+						0u32 => WireType.Varint
+						1u32 => WireType.Fixed64
+						2u32 => WireType.LengthDelimited
+						3u32 => WireType.StartGroup
+						4u32 => WireType.EndGroup
+						_ => WireType.Fixed32
+					}
+					return .Ok(ProtoTag{ fieldNumber: fnum; wireType: wt })
+				}
+			}
+		}
 		let raw = try self.ReadVarint()
 		let tag = try DecodeTag(raw)
 		self.lastTag = tag.fieldNumber
@@ -159,12 +189,13 @@ def ProtoReader {
 		if self.end - self.pos < 4 {
 			return .Err(.UnexpectedEof)
 		}
-		let b0 = self.data[self.pos] as U32
-		let b1 = self.data[self.pos + 1] as U32
-		let b2 = self.data[self.pos + 2] as U32
-		let b3 = self.data[self.pos + 3] as U32
-		self.pos += 4
-		.Ok(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+		let off = self.pos
+		self.pos = off + 4
+		fixed (self.data) {
+			unsafe {
+				.Ok(ReadU32LEFastPtr(self.data.AsPtr() + off))
+			}
+		}
 	}
 
 	/// Reads a signed 32-bit little-endian `sfixed32` integer.
@@ -180,17 +211,13 @@ def ProtoReader {
 		if self.end - self.pos < 8 {
 			return .Err(.UnexpectedEof)
 		}
-		let b0 = self.data[self.pos] as U64
-		let b1 = self.data[self.pos + 1] as U64
-		let b2 = self.data[self.pos + 2] as U64
-		let b3 = self.data[self.pos + 3] as U64
-		let b4 = self.data[self.pos + 4] as U64
-		let b5 = self.data[self.pos + 5] as U64
-		let b6 = self.data[self.pos + 6] as U64
-		let b7 = self.data[self.pos + 7] as U64
-		self.pos += 8
-		.Ok(b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) |
-			(b6 << 48u64) | (b7 << 56u64))
+		let off = self.pos
+		self.pos = off + 8
+		fixed (self.data) {
+			unsafe {
+				.Ok(ReadU64LEFastPtr(self.data.AsPtr() + off))
+			}
+		}
 	}
 
 	/// Reads a signed 64-bit little-endian `sfixed64` integer.
@@ -231,35 +258,46 @@ def ProtoReader {
 		.Ok(len)
 	}
 
+	/// Reads a length-delimited `bytes` payload as a zero-copy `Slice[U8]` view into the input buffer.
+	pub fun ReadBytesSlice(var self) -> Slice[U8] ! ProtoError {
+		let len = try self.ReadLengthPrefix()
+		let start = self.pos
+		self.pos = start + len
+		.Ok(self.data[start..start + len])
+	}
+
+	/// Reads a length-delimited UTF-8 `string` payload as a validated zero-copy `Slice[U8]` (no `String` allocation).
+	pub fun ReadStringBytesSlice(var self) -> Slice[U8] ! ProtoError {
+		let len = try self.ReadLengthPrefix()
+		let start = self.pos
+		let finish = start + len
+		let sl = self.data[start..finish]
+		if !IsValidUtf8Slice(sl) {
+			return .Err(.InvalidUtf8)
+		}
+		self.pos = finish
+		.Ok(sl)
+	}
+
 	/// Reads a length-delimited `bytes` payload.
 
 	pub fun ReadBytes(var self) -> List[U8] ! ProtoError {
-		let len = try self.ReadLengthPrefix()
-		let start = self.pos
-		let out: List[U8] = List[U8].WithCapacity(len)
-		if len > 0 {
-			out.AppendSlice(self.data[start..start + len])
+		let sl = try self.ReadBytesSlice()
+		let out: List[U8] = List[U8].WithCapacity(sl.Len())
+		if sl.Len() > 0 {
+			out.AppendSlice(sl)
 		}
-		self.pos = start + len
 		.Ok(out)
 	}
 
 	/// Reads a length-delimited UTF-8 `string` payload, validating RFC 3629 UTF-8 encoding.
 
 	pub fun ReadString(var self) -> String ! ProtoError {
-		let len = try self.ReadLengthPrefix()
-		let start = self.pos
-		let finish = start + len
-		if !IsValidUtf8Range(self.data, start, finish) {
-			return .Err(.InvalidUtf8)
+		let sl = try self.ReadStringBytesSlice()
+		if sl.Len() == 0 {
+			return .Ok("")
 		}
-		let out = if len == 0 {
-			""
-		} else {
-			String.FromBytes(self.data[start..finish])
-		}
-		self.pos = finish
-		.Ok(out)
+		.Ok(String.FromBytes(sl))
 	}
 
 	/// Reads a length-delimited submessage payload as a zero-copy bounded child `ProtoReader`
@@ -302,15 +340,7 @@ def ProtoReader {
 	/// Estimates the item count of a packed varint payload for list preallocation.
 	/// Counts varint terminator bytes; malformed/truncated inputs simply grow on demand.
 	fun CountPackedVarintItems(self) -> I64 {
-		var count: I64 = 0
-		var i = self.pos
-		for i < self.end {
-			if (self.data[i] & 0x80u8) == 0u8 {
-				count += 1
-			}
-			i += 1
-		}
-		count
+		CountVarintTerminatorsNoGC(self.data, self.pos, self.end)
 	}
 
 	// --- Packed Repeated Field Readers ---

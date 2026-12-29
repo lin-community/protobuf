@@ -4,6 +4,11 @@ def ProtoWriter {
 		ProtoWriter{ buf: List[U8].WithCapacity(INITIAL_WRITER_CAPACITY) }
 	}
 
+	/// Creates a `ProtoWriter` that appends directly into caller-provided `dst` without a final copy.
+	pub fun Into(dst: List[U8]) -> ProtoWriter {
+		ProtoWriter{ buf: dst }
+	}
+
 	/// Returns the number of bytes written so far.
 
 	pub fun Len(self) -> I64 {
@@ -14,6 +19,11 @@ def ProtoWriter {
 
 	pub fun Reset(var self) {
 		self.buf.Clear()
+	}
+
+	/// Returns a zero-copy `Slice[U8]` view of the encoded bytes currently in this writer.
+	pub fun AsSlice(self) -> Slice[U8] {
+		self.buf.AsSlice()
 	}
 
 	/// Returns a copy of the encoded bytes accumulated in this writer.
@@ -27,12 +37,18 @@ def ProtoWriter {
 	/// Appends an unsigned 64-bit integer as a base-128 varint (1 to 10 bytes).
 
 	pub fun WriteVarint(var self, val: U64) {
-		var v = val
-		for v >= 0x80u64 {
-			self.buf.Push(((v & 0x7Fu64) | 0x80u64) as U8)
-			v = v >> 7u64
+		if val < 0x80u64 {
+			self.buf.Push(val as U8)
+			return
 		}
-		self.buf.Push(v as U8)
+		if val < 0x4000u64 {
+			self.buf.Push(((val & 0x7Fu64) | 0x80u64) as U8)
+			self.buf.Push((val >> 7u64) as U8)
+			return
+		}
+		var tmp: Array[U8, 10] = Array.Zero()
+		let n = EncodeVarintIntoBuf(var tmp, val)
+		self.buf.AppendSlice(tmp.AsSlice()[0..n])
 	}
 
 	/// Appends a signed 32-bit `int32` varint (negative values sign-extended to 64 bits per protobuf spec).
@@ -80,10 +96,10 @@ def ProtoWriter {
 	/// Appends a 32-bit little-endian `fixed32` integer.
 
 	pub fun WriteFixed32(var self, val: U32) {
-		let b: Array[U8, 4] = [
-			(val & 0xFFu32) as U8, ((val >> 8u32) & 0xFFu32) as U8,
-			((val >> 16u32) & 0xFFu32) as U8, ((val >> 24u32) & 0xFFu32) as U8,
-		]
+		let b: Array[U8, 4] = Array.Zero()
+		unsafe {
+			WriteU32LEFastPtr(b.AsPtr(), val)
+		}
 		self.buf.AppendSlice(b.AsSlice())
 	}
 
@@ -96,12 +112,10 @@ def ProtoWriter {
 	/// Appends a 64-bit little-endian `fixed64` integer.
 
 	pub fun WriteFixed64(var self, val: U64) {
-		let b: Array[U8, 8] = [
-			(val & 0xFFu64) as U8, ((val >> 8u64) & 0xFFu64) as U8,
-			((val >> 16u64) & 0xFFu64) as U8, ((val >> 24u64) & 0xFFu64) as U8,
-			((val >> 32u64) & 0xFFu64) as U8, ((val >> 40u64) & 0xFFu64) as U8,
-			((val >> 48u64) & 0xFFu64) as U8, ((val >> 56u64) & 0xFFu64) as U8,
-		]
+		let b: Array[U8, 8] = Array.Zero()
+		unsafe {
+			WriteU64LEFastPtr(b.AsPtr(), val)
+		}
 		self.buf.AppendSlice(b.AsSlice())
 	}
 
@@ -131,6 +145,10 @@ def ProtoWriter {
 	/// Use `TryWriteTag` for error handling (this method delegates to it internally).
 
 	pub fun WriteTag(var self, fieldNum: I32, wireType: WireType) {
+		if fieldNum >= 1 as I32 && fieldNum <= 15 as I32 {
+			self.buf.Push((((fieldNum as U32) << 3u32) | wireType.ToU32()) as U8)
+			return
+		}
 		match self.TryWriteTag(fieldNum, wireType) {
 			.Ok(_) => {}
 			.Err(e) => panic e.Message()
@@ -145,40 +163,48 @@ def ProtoWriter {
 		.Ok(.())
 	}
 
+	/// Appends raw bytes from a `Slice[U8]` without a length prefix.
+	pub fun WriteRawSlice(var self, data: Slice[U8]) {
+		if data.Len() == 0 {
+			return
+		}
+		self.buf.AppendSlice(data)
+	}
+
 	/// Appends raw bytes without a length prefix.
 
 	pub fun WriteRawBytes(var self, data: List[U8]) {
-		let n = data.Len()
-		if n == 0 {
-			return
-		}
-		self.buf.Reserve(n)
-		self.buf.AppendSlice(data[0..n])
+		self.WriteRawSlice(data.AsSlice())
 	}
 
 	/// Appends a length-delimited byte slice (varint length followed by payload bytes).
+	pub fun WriteBytesSlice(var self, data: Slice[U8]) {
+		self.WriteVarint(data.Len() as U64)
+		if data.Len() > 0 {
+			self.buf.AppendSlice(data)
+		}
+	}
+
+	/// Appends a length-delimited byte list (varint length followed by payload bytes).
 
 	pub fun WriteBytes(var self, data: List[U8]) {
-		self.WriteVarint(data.Len() as U64)
-		self.WriteRawBytes(data)
+		self.WriteBytesSlice(data.AsSlice())
 	}
 
 	/// Appends a length-delimited UTF-8 string (varint byte length followed by UTF-8 bytes).
 
 	pub fun WriteString(var self, s: String) {
-		let n = s.Len()
-		self.WriteVarint(n as U64)
-		if n == 0 {
-			return
+		let sb = s.Bytes()
+		self.WriteVarint(sb.Len() as U64)
+		if sb.Len() > 0 {
+			self.buf.AppendSlice(sb)
 		}
-		self.buf.Reserve(n)
-		self.buf.AppendSlice(s.Bytes())
 	}
 
 	/// Appends an already-encoded submessage payload with its varint length prefix.
 
 	pub fun WriteMessageBytes(var self, encoded: List[U8]) {
-		self.WriteBytes(encoded)
+		self.WriteBytesSlice(encoded.AsSlice())
 	}
 
 	// --- Tagged Field Convenience Writers ---
@@ -292,18 +318,30 @@ def ProtoWriter {
 		self.WriteString(val)
 	}
 
+	/// Writes a tagged `bytes` field from a zero-copy `Slice[U8]`.
+	pub fun WriteBytesSliceField(var self, fieldNum: I32, val: Slice[U8]) {
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteBytesSlice(val)
+	}
+
 	/// Writes a tagged `bytes` field.
 
 	pub fun WriteBytesField(var self, fieldNum: I32, val: List[U8]) {
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(val)
+		self.WriteBytesSlice(val.AsSlice())
+	}
+
+	/// Writes a tagged length-delimited submessage field from a zero-copy `Slice[U8]`.
+	pub fun WriteMessageSliceField(var self, fieldNum: I32, encoded: Slice[U8]) {
+		self.WriteTag(fieldNum, .LengthDelimited)
+		self.WriteBytesSlice(encoded)
 	}
 
 	/// Writes a tagged length-delimited submessage field.
 
 	pub fun WriteMessageField(var self, fieldNum: I32, encoded: List[U8]) {
 		self.WriteTag(fieldNum, .LengthDelimited)
-		self.WriteBytes(encoded)
+		self.WriteBytesSlice(encoded.AsSlice())
 	}
 
 	// --- Packed Repeated Field Writers ---
@@ -533,7 +571,7 @@ def ProtoWriter {
 
 /// Binary wire format decoder for Protocol Buffers messages and primitives.
 pub struct ProtoReader {
-	data: List[U8]
+	data: Slice[U8]
 	pos: I64
 	end: I64
 	depth: I64
