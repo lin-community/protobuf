@@ -1,0 +1,7 @@
+@file:When(BuildTarget.IS_TEST && (!BuildTarget.HAS_PROCESS || !BuildTarget.HAS_THREADS))
+
+fun RunLin(linBin: String, args: List[String]) -> I64 {
+	_ = linBin
+	_ = args
+	-1
+}

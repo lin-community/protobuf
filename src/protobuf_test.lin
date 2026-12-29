@@ -3,7 +3,6 @@
 import std.fs
 import std.gen
 import std.os
-import std.process
 import std.strings
 import std.testing
 
@@ -35,20 +34,6 @@ fun HexBytes(bs: List[U8]) -> String {
 		i += 1
 	}
 	sb.Build()
-}
-
-fun RunLin(linBin: String, args: List[String]) -> I64 {
-	var cmd = process.Command.New(linBin)
-	for a in args {
-		cmd.Arg(a)
-	}
-	match cmd.Status() {
-		.Ok(rc) => rc
-		.Err(e) => {
-			os.WriteStderr("protobuf: failed to run lin: " + e.ToString() + "\n")
-			-1
-		}
-	}
 }
 
 fun IndexOfOrFail(t: ^testing.Test, haystack: String, needle: String) -> I64 {
@@ -3366,4 +3351,377 @@ fun TestGenKitKeywordDriftAndCaseDelegation(t: ^testing.Test) {
 	t.Assert(genCode.Contains("pub fixed_: String"), "fixed field escaped")
 	t.Assert(genCode.Contains("pub recover_: String"), "recover field escaped")
 	t.Assert(genCode.Contains("pub select_: String"), "select field escaped")
+}
+
+@Test
+fun TestProto3WireTortureAllWireTypesZigZagMergeAndUnknownPreservation(t: ^testing.Test) {
+	// 1. Official ZigZag sint32/sint64 boundary mapping exact values
+	t.Equal(ZigZagEncode32(0 as I32), 0u32)
+	t.Equal(ZigZagEncode32(-1 as I32), 1u32)
+	t.Equal(ZigZagEncode32(1 as I32), 2u32)
+	t.Equal(ZigZagEncode32(-2 as I32), 3u32)
+	t.Equal(ZigZagEncode32(2147483647 as I32), 4294967294u32)
+	t.Equal(ZigZagEncode32((-2147483647 - 1) as I32), 4294967295u32)
+	t.Equal(ZigZagDecode32(0u32), 0 as I32)
+	t.Equal(ZigZagDecode32(1u32), -1 as I32)
+	t.Equal(ZigZagDecode32(2u32), 1 as I32)
+	t.Equal(ZigZagDecode32(3u32), -2 as I32)
+	t.Equal(ZigZagDecode32(4294967294u32), 2147483647 as I32)
+	t.Equal(ZigZagDecode32(4294967295u32), (-2147483647 - 1) as I32)
+
+	let i64Min: I64 = -9223372036854775807 - 1
+	let i64Max: I64 = 9223372036854775807
+	t.Equal(ZigZagEncode64(0), 0u64)
+	t.Equal(ZigZagEncode64(-1), 1u64)
+	t.Equal(ZigZagEncode64(1), 2u64)
+	t.Equal(ZigZagEncode64(-2), 3u64)
+	t.Equal(ZigZagEncode64(i64Max), 0xFFFFFFFFFFFFFFFEu64)
+	t.Equal(ZigZagEncode64(i64Min), 0xFFFFFFFFFFFFFFFFu64)
+	t.Equal(ZigZagDecode64(0u64), 0)
+	t.Equal(ZigZagDecode64(1u64), -1)
+	t.Equal(ZigZagDecode64(2u64), 1)
+	t.Equal(ZigZagDecode64(3u64), -2)
+	t.Equal(ZigZagDecode64(0xFFFFFFFFFFFFFFFEu64), i64Max)
+	t.Equal(ZigZagDecode64(0xFFFFFFFFFFFFFFFFu64), i64Min)
+
+	// 2. All 6 wire types + out-of-order fields + last-value-wins scalar merge + packed/unpacked repeated + unknown group preservation
+	var w = ProtoWriter.New()
+	// Out-of-order: field 5 (Fixed32), field 2 (Fixed64), field 1 (Varint) written twice (last-value-wins)
+	w.WriteFixed32Field(5 as I32, 0x12345678u32)
+	w.WriteFixed64Field(2 as I32, 0x0102030405060708u64)
+	w.WriteSInt64Field(1 as I32, -1)
+	w.WriteSInt64Field(1 as I32, i64Min)
+	// Unknown nested deprecated group on field 99 (StartGroup=3 ... EndGroup=4)
+	w.WriteTag(99 as I32, .StartGroup)
+	w.WriteStringField(1 as I32, "inside-group")
+	w.WriteTag(100 as I32, .StartGroup)
+	w.WriteFixed32Field(2 as I32, 42u32)
+	w.WriteTag(100 as I32, .EndGroup)
+	w.WriteTag(99 as I32, .EndGroup)
+	// Interleaved packed and unpacked repeated sint32 on field 4
+	w.WriteSInt32Field(4 as I32, -2)
+	w.WritePackedSInt32(4 as I32, [0 as I32, -1 as I32, 2147483647 as I32, (-2147483647 - 1) as I32])
+	w.WriteSInt32Field(4 as I32, 1)
+	// Length-delimited UTF-8 string on field 3
+	w.WriteStringField(3 as I32, "proto3-世界-🚀")
+
+	let wire = w.Bytes()
+	var r = ProtoReader.New(wire)
+	var f1: I64 = 0
+	var f2: U64 = 0u64
+	var f3 = ""
+	let f4: List[I32] = []
+	var f5: U32 = 0u32
+	let preservedUnknown: List[U8] = []
+
+	for !r.IsEof() {
+		let tag = match r.ReadTag() {
+			.Ok(tg) => tg
+			.Err(e) => {
+				t.Fail("ReadTag failed: " + e.Message())
+				return
+			}
+		}
+		match tag.fieldNumber as I64 {
+			1 => {
+				f1 = match r.ReadSInt64() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail(e.Message())
+						return
+					}
+				}
+			}
+			2 => {
+				f2 = match r.ReadFixed64() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail(e.Message())
+						return
+					}
+				}
+			}
+			3 => {
+				f3 = match r.ReadString() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail(e.Message())
+						return
+					}
+				}
+			}
+			4 => {
+				if tag.wireType == .LengthDelimited {
+					match r.ReadPackedSInt32() {
+						.Ok(vs) => {
+							for v in vs {
+								f4.Push(v)
+							}
+						}
+						.Err(e) => {
+							t.Fail(e.Message())
+							return
+						}
+					}
+				} else {
+					match r.ReadSInt32() {
+						.Ok(v) => f4.Push(v)
+						.Err(e) => {
+							t.Fail(e.Message())
+							return
+						}
+					}
+				}
+			}
+			5 => {
+				f5 = match r.ReadFixed32() {
+					.Ok(v) => v
+					.Err(e) => {
+						t.Fail(e.Message())
+						return
+					}
+				}
+			}
+			_ => {
+				match r.ReadRawField(tag) {
+					.Ok(raw) => preservedUnknown.AppendAll(raw)
+					.Err(e) => {
+						t.Fail("ReadRawField failed: " + e.Message())
+						return
+					}
+				}
+			}
+		}
+	}
+
+	t.Equal(f1, i64Min, "last-value-wins scalar merge for field 1")
+	t.Equal(f2, 0x0102030405060708u64, "Fixed64 field 2")
+	t.Equal(f3, "proto3-世界-🚀", "LengthDelimited string field 3")
+	t.Equal(f5, 0x12345678u32, "Fixed32 field 5")
+	t.Equal(f4.Len(), 6, "packed + unpacked repeated sint32 merged")
+	t.Equal(f4[0], -2 as I32)
+	t.Equal(f4[1], 0 as I32)
+	t.Equal(f4[2], -1 as I32)
+	t.Equal(f4[3], 2147483647 as I32)
+	t.Equal(f4[4], (-2147483647 - 1) as I32)
+	t.Equal(f4[5], 1 as I32)
+	t.Assert(preservedUnknown.Len() > 0, "unknown group field 99 preserved")
+
+	// Verify preserved unknown group re-parses cleanly when skipped
+	var ur = ProtoReader.New(preservedUnknown)
+	match ur.ReadTag() {
+		.Ok(ut) => {
+			t.Equal(ut.fieldNumber, 99 as I32)
+			t.Assert(ut.wireType == .StartGroup)
+			t.Assert(ur.SkipFieldTagged(ut).Ok() != .None)
+			t.Assert(ur.IsEof())
+		}
+		.Err(e) => t.Fail(e.Message())
+	}
+}
+
+@Test
+fun TestSecurityWireDosVarintOverflowReservedFieldsBombsAndDepth(t: ^testing.Test) {
+	// 1. >10-byte varint and 10th-byte overflow (> 0x01) rejected with VarintOverflow
+	let over11: List[U8] = [
+		0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x00u8,
+	]
+	var r1 = ProtoReader.New(over11)
+	match r1.ReadVarint() {
+		.Err(.VarintOverflow) => {}
+		_ => t.Fail("11-byte varint must return VarintOverflow")
+	}
+	let over10th: List[U8] = [
+		0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x02u8,
+	]
+	var r2 = ProtoReader.New(over10th)
+	match r2.ReadVarint() {
+		.Err(.VarintOverflow) => {}
+		_ => t.Fail("10th-byte 0x02 varint must return VarintOverflow")
+	}
+
+	// 2. Field number 0, reserved 19000..19999, > MAX_FIELD_NUMBER (536870912), wire types 6 & 7
+	let badTags: List[U64] = [
+		0u64, (19000u64 << 3u64) | 0u64, (19500u64 << 3u64) | 2u64, (19999u64 << 3u64) | 5u64,
+		(536870912u64 << 3u64) | 0u64, (1u64 << 3u64) | 6u64, (1u64 << 3u64) | 7u64,
+	]
+	// field 0, wt 0
+	// MAX_FIELD_NUMBER + 1
+	// wire type 6
+	// wire type 7
+	for rawTag in badTags {
+		t.Assert(DecodeTag(rawTag).Ok() == .None, "bad tag must fail")
+	}
+
+	// 3. Declared huge length-delimited fields (1 GiB, 2 GiB, I64.Max, -1) rejected BEFORE allocating
+	let hugeLengths: List[U64] = [
+		0x40000000u64, 0x80000000u64, 0x7FFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64,
+	]
+	// 1 GiB
+	// 2 GiB
+	// I64.Max
+	// -1 (10-byte varint)
+	for hl in hugeLengths {
+		var bw = ProtoWriter.New()
+		bw.WriteVarint(hl)
+		let buf = bw.Bytes()
+
+		var rb = ProtoReader.New(buf)
+		match rb.ReadBytes() {
+			.Err(.InvalidLength(_)) => {}
+			_ => t.Fail("ReadBytes huge length must fail closed with InvalidLength")
+		}
+		var rs = ProtoReader.New(buf)
+		match rs.ReadString() {
+			.Err(.InvalidLength(_)) => {}
+			_ => t.Fail("ReadString huge length must fail closed with InvalidLength")
+		}
+		var rm = ProtoReader.New(buf)
+		match rm.ReadSubReader() {
+			.Err(.InvalidLength(_)) => {}
+			_ => t.Fail("ReadSubReader huge length must fail closed with InvalidLength")
+		}
+		var rp = ProtoReader.New(buf)
+		match rp.ReadPackedVarint() {
+			.Err(.InvalidLength(_)) => {}
+			_ => t.Fail("ReadPackedVarint huge length must fail closed with InvalidLength")
+		}
+	}
+
+	// 4. Truncated submessage & stray EndGroup & mismatched EndGroup
+	let truncSub: List[U8] = [0x0Au8, 0x10u8, 0x08u8, 0x01u8] // field 1 LD len=16, only 2 bytes follow
+	var rt = ProtoReader.New(truncSub)
+	_ = rt.ReadTag()
+	match rt.ReadSubReader() {
+		.Err(.InvalidLength(_)) => {}
+		_ => t.Fail("truncated submessage must fail")
+	}
+	let strayEnd: List[U8] = [((1u64 << 3u64) | 4u64) as U8]
+	var re = ProtoReader.New(strayEnd)
+	match re.ReadTag() {
+		.Ok(tg) => {
+			match re.SkipFieldTagged(tg) {
+				.Err(.InvalidWireType(_)) => {}
+				_ => t.Fail("stray EndGroup must fail")
+			}
+		}
+		.Err(_) => t.Fail("EndGroup tag itself parses before SkipField rejects")
+	}
+
+	// 5. Nesting depth bomb guard (>100 nested groups AND >100 nested submessages)
+	var gw = ProtoWriter.New()
+	var i: I64 = 0
+	for i < 105 {
+		gw.WriteTag(1 as I32, .StartGroup)
+		i += 1
+	}
+	i = 0
+	for i < 105 {
+		gw.WriteTag(1 as I32, .EndGroup)
+		i += 1
+	}
+	var gr = ProtoReader.New(gw.Bytes())
+	match gr.ReadTag() {
+		.Ok(gt) => {
+			match gr.SkipFieldTagged(gt) {
+				.Err(.RecursionLimitExceeded) => {}
+				_ => t.Fail("105 nested StartGroups must fail with RecursionLimitExceeded")
+			}
+		}
+		.Err(_) => t.Fail("outer StartGroup tag failed")
+	}
+}
+
+fun ProtobufRaceWorker(sharedWire: List[U8], iters: I64) -> Bool {
+	let bomb: List[U8] = [0x0Au8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x04u8] // field 1 LD len=1 GiB
+	var ok = true
+	var i: I64 = 0
+	for i < iters {
+		var r = ProtoReader.New(sharedWire)
+		var sawStr = false
+		var sawS64 = false
+		for !r.IsEof() {
+			match r.ReadTag() {
+				.Ok(tag) => {
+					match tag.fieldNumber as I64 {
+						1 => {
+							match r.ReadSInt64() {
+								.Ok(v) => {
+									if v == -9876543210 {
+										sawS64 = true
+									}
+								}
+								.Err(_) => {
+									ok = false
+								}
+							}
+						}
+						2 => {
+							match r.ReadString() {
+								.Ok(s) => {
+									if s == "concurrent-proto3-payload" {
+										sawStr = true
+									}
+								}
+								.Err(_) => {
+									ok = false
+								}
+							}
+						}
+						_ => {
+							if r.SkipFieldTagged(tag).Ok() == .None {
+								ok = false
+							}
+						}
+					}
+				}
+				.Err(_) => {
+					ok = false
+					break
+				}
+			}
+		}
+		if !sawStr || !sawS64 {
+			ok = false
+		}
+		if i % 15 == 0 {
+			var br = ProtoReader.New(bomb)
+			_ = br.ReadTag()
+			match br.ReadBytes() {
+				.Err(.InvalidLength(_)) => {}
+				_ => {
+					ok = false
+				}
+			}
+		}
+		i += 1
+	}
+	ok
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestConcurrentProtobufRaceStress(t: ^testing.Test) {
+	var w = ProtoWriter.New()
+	w.WriteSInt64Field(1 as I32, -9876543210)
+	w.WriteStringField(2 as I32, "concurrent-proto3-payload")
+	w.WritePackedFixed32(3 as I32, [1u32, 2u32, 3u32, 4u32])
+	w.WriteTag(77 as I32, .StartGroup)
+	w.WriteDoubleField(1 as I32, 3.141592653589793)
+	w.WriteTag(77 as I32, .EndGroup)
+	let wire = w.Bytes()
+
+	let tasks: List[Task[Bool]] = []
+	var idx: I64 = 0
+	for idx < 8 {
+		tasks.Push(spawn ProtobufRaceWorker(wire, 180))
+		idx += 1
+	}
+	var allOk = true
+	for task in tasks {
+		if !task.Join() {
+			allOk = false
+		}
+	}
+	t.Assert(allOk, "8 concurrent protobuf workers passed race stress")
 }

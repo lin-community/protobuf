@@ -1,0 +1,18 @@
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS)
+
+import std.os
+import std.process
+
+fun RunLin(linBin: String, args: List[String]) -> I64 {
+	var cmd = process.Command.New(linBin)
+	for a in args {
+		cmd.Arg(a)
+	}
+	match cmd.Status() {
+		.Ok(rc) => rc
+		.Err(e) => {
+			os.WriteStderr("protobuf: failed to run lin: " + e.ToString() + "\n")
+			-1
+		}
+	}
+}

@@ -1,7 +1,6 @@
 //! Pure-Lin Protocol Buffers (proto2/proto3) binary wire format codec.
 
 import bytes
-import core.mem
 
 /// Maximum valid protobuf field number (`2^29 - 1 = 536870911`).
 pub const MAX_FIELD_NUMBER: I32 = 536870911 as I32
@@ -228,34 +227,22 @@ pub fun ZigZagDecode64(u: U64) -> I64 {
 
 /// Reinterprets an IEEE-754 `F32` as its exact 32-bit unsigned integer bit pattern (zero FFI).
 pub fun F32ToBits(v: F32) -> U32 {
-	// SAFETY: identical-size IEEE-754 mem.BitCast (F32/F64 <-> U32/U64).
-	unsafe {
-		mem.BitCast[U32, F32](v)
-	}
+	v.ToBits()
 }
 
 /// Reinterprets a 32-bit unsigned integer bit pattern as an exact IEEE-754 `F32` (zero FFI).
 pub fun F32FromBits(bits: U32) -> F32 {
-	// SAFETY: identical-size IEEE-754 mem.BitCast (F32/F64 <-> U32/U64).
-	unsafe {
-		mem.BitCast[F32, U32](bits)
-	}
+	F32.FromBits(bits)
 }
 
 /// Reinterprets an IEEE-754 `F64` as its exact 64-bit unsigned integer bit pattern (zero FFI).
 pub fun F64ToBits(v: F64) -> U64 {
-	// SAFETY: identical-size IEEE-754 mem.BitCast (F32/F64 <-> U32/U64).
-	unsafe {
-		mem.BitCast[U64, F64](v)
-	}
+	v.ToBits()
 }
 
 /// Reinterprets a 64-bit unsigned integer bit pattern as an exact IEEE-754 `F64` (zero FFI).
 pub fun F64FromBits(bits: U64) -> F64 {
-	// SAFETY: identical-size IEEE-754 mem.BitCast (F32/F64 <-> U32/U64).
-	unsafe {
-		mem.BitCast[F64, U64](bits)
-	}
+	F64.FromBits(bits)
 }
 
 /// Validates RFC 3629 UTF-8 byte sequence within `data[start..end)`.
