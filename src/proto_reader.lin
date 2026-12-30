@@ -97,6 +97,7 @@ def ProtoWriter {
 
 	pub fun WriteFixed32(var self, val: U32) {
 		let b: Array[U8, 4] = Array.Zero()
+		// SAFETY: `b` is a fixed 4-byte stack array; `WriteU32LEFastPtr` writes exactly 4 bytes.
 		unsafe {
 			WriteU32LEFastPtr(b.AsPtr(), val)
 		}
@@ -113,6 +114,7 @@ def ProtoWriter {
 
 	pub fun WriteFixed64(var self, val: U64) {
 		let b: Array[U8, 8] = Array.Zero()
+		// SAFETY: `b` is a fixed 8-byte stack array; `WriteU64LEFastPtr` writes exactly 8 bytes.
 		unsafe {
 			WriteU64LEFastPtr(b.AsPtr(), val)
 		}

@@ -8,6 +8,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 4 readable bytes.
 	unsafe fun ReadU32LEFastPtr(p: *U8) -> U32 {
 		unsafe {
 			mem.ReadUnaligned[U32](p as *U32)
@@ -15,6 +16,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 	}
 
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 8 readable bytes.
 	unsafe fun ReadU64LEFastPtr(p: *U8) -> U64 {
 		unsafe {
 			mem.ReadUnaligned[U64](p as *U64)
@@ -22,6 +24,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 	}
 
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 4 writable bytes.
 	unsafe fun WriteU32LEFastPtr(p: *U8, v: U32) {
 		unsafe {
 			mem.WriteUnaligned[U32](p as *U32, v)
@@ -29,6 +32,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 	}
 
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 8 writable bytes.
 	unsafe fun WriteU64LEFastPtr(p: *U8, v: U64) {
 		unsafe {
 			mem.WriteUnaligned[U64](p as *U64, v)
@@ -38,6 +42,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 
 @When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 4 readable bytes.
 	unsafe fun ReadU32LEFastPtr(p: *U8) -> U32 {
 		unsafe {
 			(p[0] as U32) | ((p[1] as U32) << 8u32) | ((p[2] as U32) << 16u32) | ((p[3] as U32) << 24u32)
@@ -45,6 +50,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 	}
 
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 8 readable bytes.
 	unsafe fun ReadU64LEFastPtr(p: *U8) -> U64 {
 		unsafe {
 			(p[0] as U64) | ((p[1] as U64) << 8u64) | ((p[2] as U64) << 16u64) |
@@ -54,6 +60,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 	}
 
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 4 writable bytes.
 	unsafe fun WriteU32LEFastPtr(p: *U8, v: U32) {
 		unsafe {
 			p[0] = (v & 0xFFu32) as U8
@@ -64,6 +71,7 @@ const VARINT_ERR_OVERFLOW: I64 = -2
 	}
 
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 8 writable bytes.
 	unsafe fun WriteU64LEFastPtr(p: *U8, v: U64) {
 		unsafe {
 			p[0] = (v & 0xFFu64) as U8

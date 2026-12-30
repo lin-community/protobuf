@@ -192,6 +192,7 @@ def ProtoReader {
 		let off = self.pos
 		self.pos = off + 4
 		fixed (self.data) {
+			// SAFETY: `self.end - self.pos >= 4` and constructor invariant `self.end <= self.data.Len()` ensure 4 readable bytes at `off`; pinned by `fixed`.
 			unsafe {
 				.Ok(ReadU32LEFastPtr(self.data.AsPtr() + off))
 			}
@@ -214,6 +215,7 @@ def ProtoReader {
 		let off = self.pos
 		self.pos = off + 8
 		fixed (self.data) {
+			// SAFETY: `self.end - self.pos >= 8` and constructor invariant `self.end <= self.data.Len()` ensure 8 readable bytes at `off`; pinned by `fixed`.
 			unsafe {
 				.Ok(ReadU64LEFastPtr(self.data.AsPtr() + off))
 			}
