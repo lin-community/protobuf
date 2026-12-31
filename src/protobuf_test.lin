@@ -63,6 +63,12 @@ fun FindLocalLinBinary() -> String {
 		}
 	}
 	if BuildTarget.OS == .Windows {
+		if fs.Exists("./lin/.lin/toolchains/0.22.0/bin/lin.exe") {
+			return "./lin/.lin/toolchains/0.22.0/bin/lin.exe"
+		}
+		if fs.Exists("../lin/.lin/toolchains/0.22.0/bin/lin.exe") {
+			return "../lin/.lin/toolchains/0.22.0/bin/lin.exe"
+		}
 		if fs.Exists("./lin/.lin/bin/lin.exe") {
 			return "./lin/.lin/bin/lin.exe"
 		}
@@ -70,6 +76,12 @@ fun FindLocalLinBinary() -> String {
 			return "../lin/.lin/bin/lin.exe"
 		}
 	} else {
+		if fs.Exists("./lin/.lin/toolchains/0.22.0/bin/lin") {
+			return "./lin/.lin/toolchains/0.22.0/bin/lin"
+		}
+		if fs.Exists("../lin/.lin/toolchains/0.22.0/bin/lin") {
+			return "../lin/.lin/toolchains/0.22.0/bin/lin"
+		}
 		if fs.Exists("./lin/.lin/bin/lin") {
 			return "./lin/.lin/bin/lin"
 		}
