@@ -1,0 +1,137 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestPackedVarintChunkBoundariesAndErrors(t: ^testing.Test) {
+	// Exercise exact chunk boundaries (63, 64, 65, 130) with negative, zero, and large values.
+	let sizes: List[I64] = [0, 1, 63, 64, 65, 130]
+	for sz in sizes {
+		let vals: List[I32] = List[I32].WithCapacity(sz)
+		var i: I64 = 0
+		for i < sz {
+			let v = if i % 3 == 0 {
+				(-i * 19 - 1) as I32
+			} else if i % 3 == 1 {
+				(i * 127) as I32
+			} else {
+				(i * 100003) as I32
+			}
+			vals.Push(v)
+			i += 1
+		}
+		var w = ProtoWriter.New()
+		w.WritePackedInt32(1 as I32, vals)
+		let raw = w.Bytes()
+		var r = ProtoReader.New(raw)
+		if sz == 0 {
+			t.Assert(r.IsEof())
+			continue
+		}
+		let tag = match r.ReadTag() {
+			.Ok(tg) => tg
+			.Err(e) => {
+				t.Fail("unexpected tag error: " + e.Message())
+				return
+			}
+		}
+		t.Assert(tag.fieldNumber == 1 as I32 && tag.wireType == .LengthDelimited)
+		let got = match r.ReadPackedInt32() {
+			.Ok(xs) => xs
+			.Err(e) => {
+				t.Fail("packed int32 decode failed: " + e.Message())
+				return
+			}
+		}
+		t.Assert(got.Len() == sz)
+		var j: I64 = 0
+		for j < sz {
+			t.Assert(got[j] == vals[j])
+			j += 1
+		}
+		t.Assert(r.IsEof())
+	}
+
+	// Truncated varint inside packed int32 payload -> UnexpectedEof.
+	let truncPacked: List[U8] = [2u8, 1u8, 0x80u8]
+	var rTrunc = ProtoReader.New(truncPacked)
+	match rTrunc.ReadPackedInt32() {
+		.Ok(_) => t.Fail("truncated packed varint must fail")
+		.Err(e) => t.Assert(
+			match e {
+				.UnexpectedEof => true
+				_ => false
+			},
+			"expected UnexpectedEof, got " + e.Message(),
+		)
+	}
+
+	// 10-byte overflowing varint inside packed uint64 payload -> VarintOverflow.
+	let overPacked: List[U8] = [
+		10u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x02u8,
+	]
+	var rOver = ProtoReader.New(overPacked)
+	match rOver.ReadPackedVarint() {
+		.Ok(_) => t.Fail("overflowing packed varint must fail")
+		.Err(e) => t.Assert(
+			match e {
+				.VarintOverflow => true
+				_ => false
+			},
+			"expected VarintOverflow, got " + e.Message(),
+		)
+	}
+}
+
+@Test
+fun TestPackedFixedMisalignedAndSizeBombFailClosed(t: ^testing.Test) {
+	// Misaligned packed fixed64 / double (5 bytes, not a multiple of 8) -> InvalidLength.
+	let bad64: List[U8] = [5u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+	var r64 = ProtoReader.New(bad64)
+	match r64.ReadPackedFixed64() {
+		.Ok(_) => t.Fail("misaligned packed fixed64 must fail")
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(5) => true
+				_ => false
+			},
+			"expected InvalidLength(5), got " + e.Message(),
+		)
+	}
+
+	var rDbl = ProtoReader.New(bad64)
+	match rDbl.ReadPackedDouble() {
+		.Ok(_) => t.Fail("misaligned packed double must fail")
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(5) => true
+				_ => false
+			},
+			"expected InvalidLength(5), got " + e.Message(),
+		)
+	}
+
+	// Size bomb: 1 GiB length prefix on a 4-byte buffer fails closed with zero large allocation.
+	var bombWriter = ProtoWriter.New()
+	bombWriter.WriteTag(1 as I32, .LengthDelimited)
+	bombWriter.WriteVarint(1073741824u64)
+	bombWriter.WriteFixed32(0x12345678u32)
+	var rBomb = ProtoReader.New(bombWriter.Bytes())
+	_ = match rBomb.ReadTag() {
+		.Ok(tg) => tg
+		.Err(e) => {
+			t.Fail("bomb tag error: " + e.Message())
+			return
+		}
+	}
+	match rBomb.ReadPackedInt32() {
+		.Ok(_) => t.Fail("size-bomb packed int32 must fail")
+		.Err(e) => t.Assert(
+			match e {
+				.InvalidLength(1073741824) => true
+				_ => false
+			},
+			"expected InvalidLength(1073741824), got " + e.Message(),
+		)
+	}
+}

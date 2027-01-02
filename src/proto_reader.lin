@@ -216,105 +216,90 @@ def ProtoWriter {
 	// when the field number comes from untrusted input.
 
 	/// Writes a tagged `int32` field.
-
 	pub fun WriteInt32Field(var self, fieldNum: I32, val: I32) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteInt32(val)
 	}
 
 	/// Writes a tagged `int64` field.
-
 	pub fun WriteInt64Field(var self, fieldNum: I32, val: I64) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteInt64(val)
 	}
 
 	/// Writes a tagged `uint32` field.
-
 	pub fun WriteUInt32Field(var self, fieldNum: I32, val: U32) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteUInt32(val)
 	}
 
 	/// Writes a tagged `uint64` field.
-
 	pub fun WriteUInt64Field(var self, fieldNum: I32, val: U64) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteUInt64(val)
 	}
 
 	/// Writes a tagged `sint32` field.
-
 	pub fun WriteSInt32Field(var self, fieldNum: I32, val: I32) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteSInt32(val)
 	}
 
 	/// Writes a tagged `sint64` field.
-
 	pub fun WriteSInt64Field(var self, fieldNum: I32, val: I64) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteSInt64(val)
 	}
 
 	/// Writes a tagged `bool` field.
-
 	pub fun WriteBoolField(var self, fieldNum: I32, val: Bool) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteBool(val)
 	}
 
 	/// Writes a tagged `enum` field (encoded as signed 32-bit varint).
-
 	pub fun WriteEnumField(var self, fieldNum: I32, val: I32) {
 		self.WriteTag(fieldNum, .Varint)
 		self.WriteInt32(val)
 	}
 
 	/// Writes a tagged `fixed32` field.
-
 	pub fun WriteFixed32Field(var self, fieldNum: I32, val: U32) {
 		self.WriteTag(fieldNum, .Fixed32)
 		self.WriteFixed32(val)
 	}
 
 	/// Writes a tagged `sfixed32` field.
-
 	pub fun WriteSFixed32Field(var self, fieldNum: I32, val: I32) {
 		self.WriteTag(fieldNum, .Fixed32)
 		self.WriteSFixed32(val)
 	}
 
 	/// Writes a tagged `fixed64` field.
-
 	pub fun WriteFixed64Field(var self, fieldNum: I32, val: U64) {
 		self.WriteTag(fieldNum, .Fixed64)
 		self.WriteFixed64(val)
 	}
 
 	/// Writes a tagged `sfixed64` field.
-
 	pub fun WriteSFixed64Field(var self, fieldNum: I32, val: I64) {
 		self.WriteTag(fieldNum, .Fixed64)
 		self.WriteSFixed64(val)
 	}
 
 	/// Writes a tagged `float` field.
-
 	pub fun WriteFloatField(var self, fieldNum: I32, val: F32) {
 		self.WriteTag(fieldNum, .Fixed32)
 		self.WriteFloat(val)
 	}
 
 	/// Writes a tagged `double` field.
-
 	pub fun WriteDoubleField(var self, fieldNum: I32, val: F64) {
 		self.WriteTag(fieldNum, .Fixed64)
 		self.WriteDouble(val)
 	}
 
 	/// Writes a tagged `string` field.
-
 	pub fun WriteStringField(var self, fieldNum: I32, val: String) {
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteString(val)
@@ -361,8 +346,17 @@ def ProtoWriter {
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint(total as U64)
 		self.buf.Reserve(total)
+		var chunk: Array[U8, 256] = Array.Zero()
+		var used: I64 = 0
 		for v in vals {
-			self.WriteVarint(v)
+			if used > 246 {
+				self.buf.AppendSlice(chunk.AsSlice()[0..used])
+				used = 0
+			}
+			used = EncodeVarintIntoChunk(var chunk, used, v)
+		}
+		if used > 0 {
+			self.buf.AppendSlice(chunk.AsSlice()[0..used])
 		}
 	}
 
@@ -379,8 +373,17 @@ def ProtoWriter {
 		self.WriteTag(fieldNum, .LengthDelimited)
 		self.WriteVarint(total as U64)
 		self.buf.Reserve(total)
+		var chunk: Array[U8, 256] = Array.Zero()
+		var used: I64 = 0
 		for v in vals {
-			self.WriteInt32(v)
+			if used > 246 {
+				self.buf.AppendSlice(chunk.AsSlice()[0..used])
+				used = 0
+			}
+			used = EncodeVarintIntoChunk(var chunk, used, v as I64 as U64)
+		}
+		if used > 0 {
+			self.buf.AppendSlice(chunk.AsSlice()[0..used])
 		}
 	}
 

@@ -18,14 +18,36 @@ pub const DEFAULT_RECURSION_LIMIT: I64 = 100
 const INITIAL_WRITER_CAPACITY: I64 = 16
 
 /// Returns the number of bytes required to encode `val` as a base-128 varint.
+@Inline
 fun VarintEncodedLen(val: U64) -> I64 {
-	var v = val
-	var n: I64 = 1
-	for v >= 0x80u64 {
-		v = v >> 7u64
-		n += 1
+	if val < 0x80u64 {
+		return 1
 	}
-	n
+	if val < 0x4000u64 {
+		return 2
+	}
+	if val < 0x200000u64 {
+		return 3
+	}
+	if val < 0x10000000u64 {
+		return 4
+	}
+	if val < 0x800000000u64 {
+		return 5
+	}
+	if val < 0x40000000000u64 {
+		return 6
+	}
+	if val < 0x2000000000000u64 {
+		return 7
+	}
+	if val < 0x100000000000000u64 {
+		return 8
+	}
+	if val < 0x8000000000000000u64 {
+		return 9
+	}
+	10
 }
 
 /// Wire type code for variable-length integers (`int32`, `int64`, `uint32`, `uint64`, `sint32`, `sint64`, `bool`, `enum`).
@@ -119,6 +141,7 @@ pub enum ProtoError {
 
 def ProtoError {
 	/// Formats this error as a human-readable diagnostic message.
+	@Cold
 	pub fun Message(self) -> String {
 		match self {
 			.UnexpectedEof => "protobuf: unexpected end of input"

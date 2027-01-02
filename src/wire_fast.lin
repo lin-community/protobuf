@@ -224,6 +224,117 @@ pub fun IsValidUtf8Slice(data: Slice[U8]) -> Bool {
 	true
 }
 
+/// Encodes `val` into `out[offset..]` as a base-128 varint and returns the new offset.
+/// Caller guarantees `offset + 10 <= 256`.
+@Inline
+fun EncodeVarintIntoChunk(var out: Array[U8, 256], offset: I64, val: U64) -> I64 {
+	if val < 0x80u64 {
+		out[offset] = val as U8
+		return offset + 1
+	}
+	if val < 0x4000u64 {
+		out[offset] = ((val & 0x7Fu64) | 0x80u64) as U8
+		out[offset + 1] = (val >> 7u64) as U8
+		return offset + 2
+	}
+	var v = val
+	var n = offset
+	for v >= 0x80u64 {
+		out[n] = ((v & 0x7Fu64) | 0x80u64) as U8
+		v = v >> 7u64
+		n += 1
+	}
+	out[n] = v as U8
+	n + 1
+}
+
+/// Decodes a single base-128 unsigned 64-bit varint from pinned pointer `base` at `pos..end`.
+@Inline
+// SAFETY: caller guarantees `base` is pinned and valid for `[0..end)` with `0 <= pos < end`.
+unsafe fun DecodeVarintPtrNoGC(base: *U8, pos: I64, end: I64) -> struct(U64, I64) {
+	// SAFETY: `pos < end` and `base` is valid for `[0..end)`.
+	unsafe {
+		let p = base + pos
+		let b0 = p[0]
+		if b0 < 0x80u8 {
+			return .(b0 as U64, pos + 1)
+		}
+		let rem = end - pos
+		if rem >= 2 {
+			let b1 = p[1]
+			if b1 < 0x80u8 {
+				return .(((b0 & 0x7Fu8) as U64) | ((b1 as U64) << 7u64), pos + 2)
+			}
+		}
+		var result: U64 = (b0 & 0x7Fu8) as U64
+		var shift: U64 = 7u64
+		var i: I64 = 1
+		let limit = if rem < 10 { rem } else { 10 }
+		for i < limit {
+			let b = p[i]
+			if i == 9 && b > 1u8 {
+				return .(0u64, VARINT_ERR_OVERFLOW)
+			}
+			result |= ((b & 0x7Fu8) as U64) << shift
+			if b < 0x80u8 {
+				return .(result, pos + i + 1)
+			}
+			shift += 7u64
+			i += 1
+		}
+		if limit < 10 {
+			return .(0u64, VARINT_ERR_EOF)
+		}
+		.(0u64, VARINT_ERR_OVERFLOW)
+	}
+}
+
+/// Decodes up to 64 packed unsigned 64-bit varints in a single `fixed` block.
+/// Returns `.(decodedCount, nextPos)` on success or `.(0, VARINT_ERR_*)` on error.
+fun DecodePackedVarintChunkNoGC(data: Slice[U8], pos: I64, end: I64, var out: Array[U64, 64]) -> struct(I64, I64) {
+	var cur = pos
+	var count: I64 = 0
+	fixed (data) {
+		// SAFETY: `0 <= cur <= end <= data.Len()` and `data` is pinned by `fixed`.
+		unsafe {
+			let base = data.AsPtr()
+			for cur < end && count < 64 {
+				let res = DecodeVarintPtrNoGC(base, cur, end)
+				if res.1 < 0 {
+					return .(0, res.1)
+				}
+				out[count] = res.0
+				cur = res.1
+				count += 1
+			}
+		}
+	}
+	.(count, cur)
+}
+
+/// Decodes up to 64 packed `int32` varints directly into `out` in a single `fixed` block.
+/// Returns `.(decodedCount, nextPos)` on success or `.(0, VARINT_ERR_*)` on error.
+fun DecodePackedInt32ChunkNoGC(data: Slice[U8], pos: I64, end: I64, var out: Array[I32, 64]) -> struct(I64, I64) {
+	var cur = pos
+	var count: I64 = 0
+	fixed (data) {
+		// SAFETY: `0 <= cur <= end <= data.Len()` and `data` is pinned by `fixed`.
+		unsafe {
+			let base = data.AsPtr()
+			for cur < end && count < 64 {
+				let res = DecodeVarintPtrNoGC(base, cur, end)
+				if res.1 < 0 {
+					return .(0, res.1)
+				}
+				out[count] = res.0 as I32
+				cur = res.1
+				count += 1
+			}
+		}
+	}
+	.(count, cur)
+}
+
 /// Counts varint terminators (`(b & 0x80) == 0`) in `data[pos..end)` without GC or bounds checks.
 fun CountVarintTerminatorsNoGC(data: Slice[U8], pos: I64, end: I64) -> I64 {
 	var count: I64 = 0
@@ -235,6 +346,15 @@ fun CountVarintTerminatorsNoGC(data: Slice[U8], pos: I64, end: I64) -> I64 {
 		unsafe {
 			let p = data.AsPtr()
 			var i = pos
+			for end - i >= 8 {
+				let w = ReadU64LEFastPtr(p + i)
+				let term = (~w & 0x8080808080808080u64) >> 7u64
+				let s1 = term + (term >> 32u64)
+				let s2 = s1 + (s1 >> 16u64)
+				let s3 = s2 + (s2 >> 8u64)
+				count += (s3 & 0xFFu64) as I64
+				i += 8
+			}
 			for i < end {
 				if p[i] < 0x80u8 {
 					count += 1
